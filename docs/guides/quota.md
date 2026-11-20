@@ -274,17 +274,20 @@ reserve for sessions already running.
 
 `auto` moves work away from whichever subscription is busy, but only between
 pairs the admission test measured as equally good for that work
-(`evals/ADMISSION.md`, steps `mid6`, `faithful6`, `fast6` and `hard6`):
+(`evals/ADMISSION.md`, steps `mid6`, `faithful6`, `fast6` and `hard6`, and
+POOL.md for the GPT-6.1 and GPT-6.2 admissions):
 
 | work | primary | when its provider is over `demote_above` |
 |---|---|---|
 | easy | glm-5.3-flash | Ollama busy: gpt-6-luna low |
-| moderate, with or without tools | glm-5.3 | Ollama busy: gpt-6-sol low |
-| careful moderate | astra medium | OpenAI busy: glm-5.3 |
-| hard | astra high | OpenAI busy: gpt-6-sol xhigh, a fifth of astra's cost |
-| hardest, high harm, images | astra | stays on astra |
+| moderate, no tools | glm-5.3 none | Ollama busy: gpt-6.2-sol low |
+| moderate, with tools | glm-5.3 high | Ollama busy: gpt-6-sol low |
+| careful moderate | gpt-6-astra medium | OpenAI busy: glm-5.3 |
+| hard | gpt-6-astra high | OpenAI busy: gpt-6.2-astra high up to 0.75, then gpt-6-sol xhigh, a fifth of astra's cost |
+| hardest | gpt-6.2-astra xhigh | stays: its only equivalent, gpt-6-astra xhigh, costs more |
+| high harm, images | gpt-6-astra medium | stays on gpt-6-astra |
 
-The last row has no measured equivalent, so no pressure moves it. Easy image
+The last two rows never move under pressure. Easy image
 work stays on gemma4-31b: gpt-6-luna misread an image in the test. Every
 decision is `evidence: qualified`, because every move lands on a measured
 pair. A session keeps what it was bound to; balancing only affects new

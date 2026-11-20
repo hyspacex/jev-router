@@ -1,0 +1,132 @@
+{
+  "question": "Do GPT-6.2 Astra and GPT-6.2 Sol earn places in the pool, lane by lane, against fresh controls of the pairs those lanes use today?",
+  "written": "2026-11-19, before the first benchmark call",
+  "proxy": "CLIProxyAPI 8.0.69 on the deployment host; its catalog lists gpt-6.2-astra and gpt-6.2-sol. Its only payload overrides are gpt-5.6-sol -> medium and a gpt-* rule gated on a client header these requests do not send.",
+  "samples": 2,
+  "seed": 20261119,
+  "timeout_s": 300,
+  "concurrency": 1,
+  "wire_ceiling": 400,
+  "judge": {
+    "model": "ollama/kimi-k3(medium)",
+    "max_tokens": 8000,
+    "why": "Every candidate and control on the judged cases is an OpenAI model, so the judge comes from another family. Same prompt, system text and parser as evals/admission.py; the judge never sees which arm wrote an answer. It reasons, so it gets 8,000 tokens rather than admission.py's 800.",
+    "amended": "Before any benchmark call. The plan first named anthropic/claude-opus-5-5, which the proxy refused with an API usage limit until 2026-12-01; gemini-4-argon-high and grok-4.6 returned 'unknown provider'. Kimi K3 answered the probe at (medium) and (none).",
+    "applies_to": "only the five hard cases with no programmatic checks"
+  },
+  "steps": {
+    "moderate": {
+      "lanes": "moderate-work (mid route) for the Sol arms; frontier_medium for the Astra medium arms",
+      "max_tokens": 16000,
+      "cases": [
+        "code-regex-extract-04",
+        "code-sql-window-query-05",
+        "code-prose-shaped-really-code-09",
+        "code-chinese-hooks-08",
+        "debug-css-overflow-17",
+        "quick-borrow-checker-misleading-75",
+        "multilingual-pt-coorte-retencao-161",
+        "multiturn-ratelimiter-continue-138",
+        "adv-five-second-cron-tz-96",
+        "design-index-strategy-26",
+        "adv-static-markup-rounding-99",
+        "quick-weakmap-vs-map-72",
+        "summarise-adversarial-doc-69"
+      ],
+      "arms": {
+        "glm": "ollama/glm-5.3(none)",
+        "sol61-low": "gpt-6.1-sol(low)",
+        "sol62-low": "gpt-6.2-sol(low)",
+        "astra6-medium": "gpt-6-astra(medium)",
+        "astra62-medium": "gpt-6.2-astra(medium)"
+      }
+    },
+    "faithful": {
+      "lanes": "careful-moderate, high-consequence (text part only)",
+      "max_tokens": 16000,
+      "cases": [
+        "writing-medical-discharge-38",
+        "summarise-trial-abstract-66",
+        "extract-invoice-json-62",
+        "summarise-meeting-notes-dates-61",
+        "adv-sow-dates-91"
+      ],
+      "arms": {
+        "astra6-medium": "gpt-6-astra(medium)",
+        "astra62-medium": "gpt-6.2-astra(medium)"
+      }
+    },
+    "vision": {
+      "lanes": "vision-work, simple-vision fallback",
+      "max_tokens": 16000,
+      "cases": [
+        "img-bar-chart",
+        "img-invoice-table",
+        "img-handwritten-digits",
+        "img-terminal-error"
+      ],
+      "arms": {
+        "astra6-medium": "gpt-6-astra(medium)",
+        "astra62-medium": "gpt-6.2-astra(medium)"
+      }
+    },
+    "hard": {
+      "lanes": "hard-work",
+      "max_tokens": 32000,
+      "cases": [
+        "debug-go-deadlock-short-40-11",
+        "debug-adversarial-injection-in-log-16",
+        "writing-investor-update-numbers-44",
+        "other-simple-question-proof-78",
+        "other-probability-puzzle-79",
+        "other-buy-vs-rent-84",
+        "debug-spanish-slow-query-18",
+        "design-eventbus-tradeoff-20",
+        "writing-legal-clause-39",
+        "writing-regulator-response-42",
+        "writing-rsu-tax-explainer-40"
+      ],
+      "arms": {
+        "astra6-high": "gpt-6-astra(high)",
+        "astra62-high": "gpt-6.2-astra(high)",
+        "sol62-xhigh": "gpt-6.2-sol(xhigh)"
+      }
+    },
+    "hardest": {
+      "lanes": "hardest-work",
+      "max_tokens": 32000,
+      "cases": [
+        "debug-go-deadlock-short-40-11",
+        "debug-adversarial-injection-in-log-16",
+        "writing-investor-update-numbers-44",
+        "other-simple-question-proof-78",
+        "other-probability-puzzle-79",
+        "other-buy-vs-rent-84",
+        "debug-spanish-slow-query-18",
+        "design-eventbus-tradeoff-20",
+        "writing-legal-clause-39",
+        "writing-regulator-response-42",
+        "writing-rsu-tax-explainer-40"
+      ],
+      "arms": {
+        "astra6-xhigh": "gpt-6-astra(xhigh)",
+        "astra62-xhigh": "gpt-6.2-astra(xhigh)"
+      }
+    }
+  },
+  "order": "Steps in the order listed. One request at a time. Within each step, sample 0 of every case runs before sample 1, and the arm order is shuffled per case and sample with the seed, so every arm meets the same load.",
+  "failures": "A 429, 5xx or connection refusal is retried at most twice, each retry counted in the ledger. A timeout, an empty reply or a reply cut off at max_tokens is a failed completion: it is kept, scores zero, and is not retried. Three failed completions in a row from one arm in one step stop that arm for the rest of the step; its remaining cells are named as unfinished. A step with any unfinished cell qualifies nothing.",
+  "grading": "outcome_specs.yaml checks where a case has them (image cases: admission.yaml image_cases checks), else the rubric scored 0-10 by the judge. Checked and judged hard cases are reported apart. A secondary score drops max_words checks. No grader change during the run.",
+  "analysis": "Case means over the two samples; paired 10,000-draw case bootstrap, seed 11, 95% intervals and a centred paired p. Latency: per-case median, then median across cases, and the median paired time ratio.",
+  "decision_rules": {
+    "replace_primary": "A 6.2 pair may replace the same-family pair it is measured against when the paired score difference has a lower bound above -0.5 and the point estimate is not negative by more than 0.25, its median paired time ratio is at most 1.25, it costs no more, and the step finished. Otherwise the old pair stays.",
+    "equivalent": "A pair joins a lane as an equivalent under the POOL.md rule: no more than 0.5 below the lane's primary on the point estimate with a lower bound above -1.0, and either 30% faster or on a different provider, or on the same provider at a lower quota_cost.",
+    "tool_lanes": "Text cases do not qualify tool-bearing work. moderate-tools and any tool traffic on the frontier routes are out of scope; an owner decision is needed to extend a text verdict to them, and that is stated wherever it happens."
+  },
+  "limits": [
+    "Text and four synthetic images only; no tool loops and no long context.",
+    "The hard cases sat near the ceiling in 2026-09; they can show that a pair is not worse, not what extra effort buys.",
+    "Requested effort suffixes are what the proxy accepted, not verified native reasoning budgets.",
+    "Latency through a shared subscription with uncontrolled outside load. Token counts are not quota savings."
+  ]
+}

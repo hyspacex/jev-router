@@ -23,6 +23,31 @@ export TYPESAFE_API_KEY=...
 uv run python evals/run_eval.py --variants <name> --repeats 3
 ```
 
+## 2026-11-19: GPT-6.2 Astra and Sol, no classifier change
+
+The [GPT-6.2 admission](reports/2026-11-19-gpt-6-2/SUMMARY.md) makes
+gpt-6.2-astra the primary of `frontier_medium` and `frontier_xhigh`. It adds
+gpt-6.2-sol and gpt-6.2-astra as lane equivalents, and moves the image and
+high-harm rules to `protected_medium`, which keeps gpt-6-astra. Questions,
+state, gate, rule order, cutoffs and annotations are unchanged.
+`evals/common.py` gives both models cost and tier entries at their API prices.
+These order routes; they do not measure a quota saving.
+
+All four controls ran before and after, cache-only (`policy_replay`, 0 live
+calls). Eleven of 171 cases change model at zero pressure, gpt-6-astra to
+gpt-6.2-astra at the same effort (nine medium, two xhigh). Tier correctness is
+identical per case, so the paired p is 1.000 on each split. Wilson intervals:
+
+| Split | Before | After |
+| --- | --- | --- |
+| Tuning, 120 cases | 86.7% [79.4, 91.6] | 86.7% [79.4, 91.6] |
+| Held out, 51 cases | 88.2% [76.6, 94.5] | 88.2% [76.6, 94.5] |
+
+Shuffled labels: 60.2%, permutation chance 56.5% [50.3, 62.6], p = 0.144.
+Constant-state 46.2% is below the majority class, 63.2%. Constant-policy
+reaches the majority class, and length-only scores 36.8%; neither matches the
+real ladder.
+
 ## 2026-10-27: DeepSeek rerun, no classifier change
 
 The [DeepSeek rerun](reports/2026-10-27-deepseek-rerun/SUMMARY.md) repeats the

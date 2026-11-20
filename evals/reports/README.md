@@ -9,6 +9,7 @@ them. Live scripts spend provider quota; reply text stays in the git-ignored
 
 | Report | Question | Outcome |
 | --- | --- | --- |
+| [2026-11-19 GPT-6.2 Astra and Sol](2026-11-19-gpt-6-2/SUMMARY.md) | Do GPT-6.2 Astra and Sol earn places in the pool, lane by lane? | Astra 6.2 takes the default and hardest routes by owner decision; Sol 6.2 low leads the moderate-text fallbacks; both join hard-work as equivalents. |
 | [2026-10-27 DeepSeek rerun](2026-10-27-deepseek-rerun/SUMMARY.md) | Does DeepSeek V4.1 Flash 1017 beat GLM-5.3 on easy and moderate text when reasoning, grading and load are fair? | No change: level on quality, slower because it always reasons. |
 | [2026-10-27 model refresh](2026-10-27-model-refresh/SUMMARY.md) | Do DeepSeek 1017 or GPT-6.1 Sol earn a place in the pool? | Sol 6.1 low added as a moderate-text fallback. Its DeepSeek part is re-examined by the rerun. |
 | [2026-09-20 GLM tool pilot](2026-09-20-glm-tool-pilot/summary.md) | Can GLM-5.3 handle tool-driven coding sessions? | Pilot pass on the bounded tasks; broad tool qualification inconclusive. |

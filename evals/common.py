@@ -109,6 +109,8 @@ ROUTE_COST = {
     ("gpt-6-luna", "low"): 0.1,
     ("gpt-6-sol", "low"): 2.0,
     ("gpt-6.1-sol", "low"): 2.0,  # same $2/$10 price; no quota-saving claim
+    ("gpt-6.2-sol", "low"): 2.0,  # same $2/$10 price; no quota-saving claim
+    ("gpt-6.2-sol", "xhigh"): 6.0,
     ("gpt-6-sol", "medium"): 2.8,
     ("gpt-6-sol", "high"): 4.0,
     ("gpt-6-sol", "xhigh"): 6.0,
@@ -118,6 +120,10 @@ ROUTE_COST = {
     ("gpt-6-astra", "high"): 20.0,
     ("gpt-6-astra", "xhigh"): 30.0,
     ("gpt-6-astra", "max"): 45.0,
+    # gpt-6.2-astra at its $8/$40 price, four fifths of astra's.
+    ("gpt-6.2-astra", "medium"): 11.2,
+    ("gpt-6.2-astra", "high"): 16.0,
+    ("gpt-6.2-astra", "xhigh"): 24.0,
 }
 
 ROUTE_ORDER = [
@@ -148,6 +154,7 @@ MODEL_TIERS = {
     "gpt-6-luna": "fast",
     "gpt-6-sol": "mid",
     "gpt-6.1-sol": "mid",  # admitted at low for moderate text only
+    "gpt-6.2-sol": "mid",  # low for moderate text; xhigh only stands in for astra high
 }
 
 

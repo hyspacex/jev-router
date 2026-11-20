@@ -71,7 +71,7 @@ REAL_TOP = _answers(
 STORED = [
     (461, NOISY_TOP, "easy", "ollama/glm-5.3-flash"),
     (576, NOISY_TOP_MODERATE, "moderate_tools", "ollama/glm-5.3"),
-    (615, REAL_TOP, "low_confidence", "gpt-6-astra"),
+    (615, REAL_TOP, "low_confidence", "gpt-6.2-astra"),
 ]
 
 
@@ -99,7 +99,7 @@ def test_a_score_with_no_vector_still_escalates():
     }
     result = evaluate(cfg, cfg.aliases["auto"], answers, _features())
     assert result.rule == "low_confidence"
-    assert result.model == "gpt-6-astra"
+    assert result.model == "gpt-6.2-astra"
 
 
 def test_top_level_mass_on_the_noise_line_still_escalates():
@@ -130,7 +130,7 @@ def test_an_empty_scope_is_the_gate_as_it_was():
     for answers in (NOISY_TOP, NOISY_TOP_MODERATE, REAL_TOP):
         result = evaluate(cfg, alias, answers, _features())
         assert result.rule == "low_confidence"
-        assert result.model == "gpt-6-astra"
+        assert result.model == "gpt-6.2-astra"
         assert not any("top level" in note for note in result.notes)
 
 

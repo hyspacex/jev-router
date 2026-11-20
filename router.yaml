@@ -32,7 +32,7 @@ settings:
   fallback_decider: rules     # used when Jev is slow, down or has no key
   effort_order: [none, low, medium, high, xhigh, max]
   default_route:
-    model: gpt-6-astra
+    model: gpt-6.2-astra
     effort: medium
   # The default circuit breaker. A provider may override it below.
   breaker:
@@ -213,6 +213,36 @@ models:
     tags: [mid, cloud]
     compatibility_revision: cliproxyapi-8.0.33-2026-10-27
     description: Qualified at low for moderate text only; tool and hard lanes require separate evidence.
+  gpt-6.2-astra:
+    upstream_id: gpt-6.2-astra
+    provider: openai
+    # Conservative operational window, not the advertised 1.05M. This
+    # admission did not qualify long-context behavior.
+    context_window: 400000
+    supports_tools: true
+    # Read all four synthetic test images. That is capability; no image lane
+    # lists it, so image rules stay on gpt-6-astra.
+    supports_vision: true
+    efforts: [medium, high, xhigh]   # the efforts measured; the API refuses none
+    default_effort: medium
+    effort_style: suffix
+    quota_cost: 0.8                  # $8/$40 versus astra's $10/$50, not tuned
+    tags: [frontier, cloud]
+    compatibility_revision: cliproxyapi-8.0.69-2026-11-19
+    description: Primary for the default and hardest frontier routes. Level with gpt-6-astra on text, about twice as fast and a fifth cheaper. Hard, careful, high-harm and image rules stay on gpt-6-astra.
+  gpt-6.2-sol:
+    upstream_id: gpt-6.2-sol
+    provider: openai
+    context_window: 400000           # operational, not the advertised 1.05M
+    supports_tools: true
+    supports_vision: false           # no image qualification in this admission
+    efforts: [low, xhigh]
+    default_effort: low
+    effort_style: suffix
+    quota_cost: 0.2                  # $2/$10 versus Astra $10/$50, not tuned
+    tags: [mid, cloud]
+    compatibility_revision: cliproxyapi-8.0.69-2026-11-19
+    description: First stand-in for glm-5.3 on moderate text, faster than Sol 6.1. At xhigh, an equivalent for astra high on hard work. No tool lane.
 
   gpt-6-luna:
     upstream_id: gpt-6-luna
@@ -282,6 +312,7 @@ routes:
     description: Moderate work without tools.
     primary: {model: ollama/glm-5.3, effort: none}
     fallbacks:
+      - {model: gpt-6.2-sol, effort: low, equivalent: true}
       - {model: gpt-6.1-sol, effort: low, equivalent: true}
       - {model: gpt-6-sol, effort: low, equivalent: true}
 
@@ -296,10 +327,22 @@ routes:
     primary: {model: gpt-6-astra, effort: medium}
     fallbacks:
       - {model: ollama/glm-5.3, effort: none, equivalent: true}
+      - {model: gpt-6.2-astra, effort: medium, equivalent: true}
       - {model: grok-4.6, effort: low}
 
+  # gpt-6.2-astra took this lane and frontier_xhigh by owner decision on
+  # 2026-11-19, on text evidence: POOL.md, "GPT-6.2 Astra and Sol (2026-11-19)".
   frontier_medium:
     description: The default frontier lane.
+    primary: {model: gpt-6.2-astra, effort: medium}
+    fallbacks:
+      - {model: gpt-6-astra, effort: medium}
+      - {model: grok-4.6, effort: low}
+
+  # Image and high-harm work stays on gpt-6-astra until gpt-6.2-astra is
+  # measured on it. Both rules are protected, so quota never moves them.
+  protected_medium:
+    description: Image and high-harm work. Stays on gpt-6-astra medium.
     primary: {model: gpt-6-astra, effort: medium}
     fallbacks:
       - {model: grok-4.6, effort: low}
@@ -308,13 +351,18 @@ routes:
     description: Hard work.
     primary: {model: gpt-6-astra, effort: high}
     fallbacks:
+      - {model: gpt-6.2-astra, effort: high, equivalent: true}
+      # gpt-6-sol xhigh stays ahead of gpt-6.2-sol xhigh: same price, and no
+      # run has compared the two directly.
       - {model: gpt-6-sol, effort: xhigh, equivalent: true}
+      - {model: gpt-6.2-sol, effort: xhigh, equivalent: true}
       - {model: grok-4.6, effort: low}
 
   frontier_xhigh:
     description: The hardest band.
-    primary: {model: gpt-6-astra, effort: xhigh}
+    primary: {model: gpt-6.2-astra, effort: xhigh}
     fallbacks:
+      - {model: gpt-6-astra, effort: xhigh, equivalent: true}
       - {model: grok-4.6, effort: low}
 
   writing:
@@ -368,6 +416,9 @@ quality_lanes:
       - model: ollama/glm-5.3
         effort: none
         qualification_ref: "evals/ADMISSION.md: 9.70 against the frontier model's 9.31 on 12 moderate cases"
+      - model: gpt-6.2-sol
+        effort: low
+        qualification_ref: "POOL.md: GPT-6.2 Astra and Sol (2026-11-19); +0.23 against glm-5.3 on 13 moderate cases, moderate text only"
       - model: gpt-6.1-sol
         effort: low
         qualification_ref: "POOL.md: DeepSeek 1017 and Sol 6.1 (2026-10-27); refresh_mid, moderate text only"
@@ -408,6 +459,9 @@ quality_lanes:
     description: The hardest band.
     qualification_ref: "POOL.md: Per-rule lanes (2026-09-23)"
     qualified:
+      - model: gpt-6.2-astra
+        effort: xhigh
+        qualification_ref: "POOL.md: GPT-6.2 Astra and Sol (2026-11-19); -0.17 against astra xhigh on 11 hard cases, text only"
       - model: gpt-6-astra
         effort: xhigh
         qualification_ref: "POOL.md: in the pool since the first release"
@@ -419,6 +473,12 @@ quality_lanes:
       - model: gpt-6-astra
         effort: high
         qualification_ref: "POOL.md: in the pool since the first release"
+      - model: gpt-6.2-astra
+        effort: high
+        qualification_ref: "POOL.md: GPT-6.2 Astra and Sol (2026-11-19); -0.19 against astra high on 11 hard cases, text only"
+      - model: gpt-6.2-sol
+        effort: xhigh
+        qualification_ref: "POOL.md: GPT-6.2 Astra and Sol (2026-11-19); -0.22 against astra high on 11 hard cases, text only"
       - model: gpt-6-sol
         effort: xhigh
         qualification_ref: "POOL.md: GPT-6 Sol and Luna (2026-09-24); evals/ADMISSION.md step hard6, 0.03 below astra high on 11 hard cases"
@@ -449,6 +509,9 @@ quality_lanes:
       - model: ollama/glm-5.3
         effort: none
         qualification_ref: "POOL.md: GPT-6 Sol and Luna (2026-09-24); evals/ADMISSION.md step faithful6, 0.10 below astra medium"
+      - model: gpt-6.2-astra
+        effort: medium
+        qualification_ref: "POOL.md: GPT-6.2 Astra and Sol (2026-11-19); -0.10 against astra medium on the five faithfulness cases"
 
   writing:
     description: Prose without tools, where no harm rule holds the request on astra.
@@ -799,7 +862,7 @@ policy:
       protected: true            # only some models read images
       when:
         has_images: true
-      use: {route: frontier_medium}
+      use: {route: protected_medium}
 
     - &very_hard
       name: very_hard
@@ -823,7 +886,7 @@ policy:
       protected: true            # a small mistake here costs more than quota
       when:
         harm_if_wrong: {gte: 0.8}
-      use: {route: frontier_medium}
+      use: {route: protected_medium}
 
     # Moderate work where a mistake would matter stays on the frontier model,
     # at medium: astra medium was the best route on the faithfulness cases
@@ -924,7 +987,7 @@ aliases:
     state_builder: continuation_aware_v1
     questions: [task, difficulty, harm_if_wrong]
     rules: policy
-    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6-astra, grok-4.6, gemini-4-argon]
+    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.2-sol, gpt-6-astra, gpt-6.2-astra, grok-4.6, gemini-4-argon]
     # What admission binds when Jev is down. Without this an admission with no
     # classifier answer returns NO_SAFE_ADMISSION rather than guessing, and
     # whatever it binds here is as fixed as any other binding.
@@ -940,7 +1003,7 @@ aliases:
     state_builder: continuation_aware_v1
     questions: [task, difficulty, harm_if_wrong]
     rules: policy
-    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6-astra, grok-4.6, gemini-4-argon]
+    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.2-sol, gpt-6-astra, gpt-6.2-astra, grok-4.6, gemini-4-argon]
     admission_fallback: {route: frontier_medium}
 
 # Floors per X-Router-Client header value. Never keyed by an API key.

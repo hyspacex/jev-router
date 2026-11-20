@@ -1,0 +1,12 @@
+{
+ "kind": "live_admission",
+ "mode": "judge",
+ "attempts": 347,
+ "wire_ceiling": 400,
+ "cells": 276,
+ "unfinished": [],
+ "stopped_arms": [],
+ "cache": "evals/.cache/gpt62-2026-11-19",
+ "runner_sha256": "2956c899db9a6691ff8b76558d2190df11be14d6591d6a613f4600965e3608ea",
+ "plan_sha256": "8d1f86d8f24acc4e2f962e8841d7cb5302255adef7136ab30bd74b5771bfa81d"
+}

@@ -1,0 +1,79 @@
+[
+ {
+  "model_returned": "gpt-6.2-astra",
+  "total_s": 2.322,
+  "first_answer_token_s": 1.777,
+  "completion_tokens": 8,
+  "reasoning_chars": 0,
+  "finish": "stop",
+  "error": null,
+  "model": "gpt-6.2-astra(low)",
+  "answer": "$0.05"
+ },
+ {
+  "model_returned": "gpt-6.2-astra",
+  "total_s": 2.319,
+  "first_answer_token_s": 2.202,
+  "completion_tokens": 8,
+  "reasoning_chars": 0,
+  "finish": "stop",
+  "error": null,
+  "model": "gpt-6.2-astra(medium)",
+  "answer": "$0.05"
+ },
+ {
+  "model_returned": "gpt-6.2-astra",
+  "total_s": 2.452,
+  "first_answer_token_s": 2.296,
+  "completion_tokens": 8,
+  "reasoning_chars": 0,
+  "finish": "stop",
+  "error": null,
+  "model": "gpt-6.2-astra(high)",
+  "answer": "$0.05"
+ },
+ {
+  "model_returned": "gpt-6.2-astra",
+  "total_s": 2.357,
+  "first_answer_token_s": 1.916,
+  "completion_tokens": 8,
+  "reasoning_chars": 0,
+  "finish": "stop",
+  "error": null,
+  "model": "gpt-6.2-astra(xhigh)",
+  "answer": "$0.05"
+ },
+ {
+  "model_returned": "gpt-6.2-sol",
+  "total_s": 1.878,
+  "first_answer_token_s": 1.853,
+  "completion_tokens": 8,
+  "reasoning_chars": 0,
+  "finish": "stop",
+  "error": null,
+  "model": "gpt-6.2-sol(low)",
+  "answer": "$0.05"
+ },
+ {
+  "model_returned": "gpt-6.2-sol",
+  "total_s": 19.701,
+  "first_answer_token_s": 19.629,
+  "completion_tokens": 8,
+  "reasoning_chars": 0,
+  "finish": "stop",
+  "error": null,
+  "model": "gpt-6.2-sol(xhigh)",
+  "answer": "$0.05"
+ },
+ {
+  "model_returned": "kimi-k3",
+  "total_s": 1.295,
+  "first_answer_token_s": 1.137,
+  "completion_tokens": 73,
+  "reasoning_chars": 117,
+  "finish": "stop",
+  "error": null,
+  "model": "ollama/kimi-k3(medium)",
+  "answer": "$0.05"
+ }
+]

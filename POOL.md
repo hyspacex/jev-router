@@ -25,6 +25,7 @@ per step, so these show clear differences and nothing finer.
 | gemma4-31b | Takes easy requests that carry an image. Not the general fast lane | Read all four test images. Scored 0.62 below the current fast model on plain easy work, mostly by over-answering |
 | gpt-5.6-luna `(low)` | Fallback for the fast, image and mid lanes | Good answers (9.72) but slower than the frontier model on the same provider, so it buys nothing as a primary |
 | gpt-6-luna `(low)`, gpt-6-sol `(low)` and `(xhigh)` | Equivalents in both directions (2026-09-24). gpt-5.6-luna left the pool | See "GPT-6 Sol and Luna (2026-09-24)" below |
+| gpt-6.2-astra `(medium)`, `(xhigh)`; gpt-6.2-sol `(low)`, `(xhigh)` | Astra 6.2 is primary for the default and hardest routes; both join lanes as equivalents (2026-11-19) | See "GPT-6.2 Astra and Sol (2026-11-19)" below |
 | grok-4.6 `(low)` | Fallback for the frontier lanes, never promoted by quota | 0.72 below the frontier model on nine hard cases |
 | kimi-k3 `(none)` | Not admitted | Lost 11 of 12 blind pairwise comparisons on creative prose and ignored hard constraints in the prompt. Tested with thinking off only |
 
@@ -371,6 +372,74 @@ left alone. The move is deliberate, and it is a real cost in latency.
 Failure fallbacks are glm-5.3 `(none)` and astra `(medium)`. Neither joins the
 `writing` lane. A strict binding has no fallback, so an Antigravity outage fails
 its bound sessions as usual.
+
+## GPT-6.2 Astra and Sol (2026-11-19)
+
+Evidence: [summary](evals/reports/2026-11-19-gpt-6-2/SUMMARY.md),
+[plan written before the run](evals/reports/2026-11-19-gpt-6-2/plan.json),
+[measurements](evals/reports/2026-11-19-gpt-6-2/measurements.md).
+
+OpenAI released GPT-6.2 Astra at $8/$40 per million input and output tokens,
+against GPT-6 Astra's $10/$50, and GPT-6.2 Sol at $2/$10, Sol 6.1's price
+([Astra 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[Sol 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-sol)). So
+`quota_cost` is 0.8 and 0.2. Five steps compared them with fresh samples of
+the pairs each lane uses today: 13 moderate, 5 faithfulness, 4 image and 11
+hard cases (6 checked, 5 judged by Kimi K3). Two samples per case, one request
+at a time, 347 HTTP attempts, no failed completions.
+
+| step | candidate | reference | difference | time ratio |
+|---|---|---|---|---|
+| moderate | gpt-6.2-sol `(low)` | glm-5.3 `(none)` 9.57 | +0.23 [-0.11, +0.57] | 1.96 |
+| moderate | gpt-6.2-sol `(low)` | gpt-6.1-sol `(low)` 9.55 | +0.25 [-0.14, +0.68] | 0.59 |
+| moderate | gpt-6.2-astra `(medium)` | gpt-6-astra `(medium)` 9.20 | +0.39 [-0.34, +1.21] | 0.58 |
+| faithful | gpt-6.2-astra `(medium)` | gpt-6-astra `(medium)` 9.60 | -0.10 [-0.64, +0.33] | 0.84 |
+| vision | gpt-6.2-astra `(medium)` | gpt-6-astra `(medium)` 10.00 | 0.00 | 1.47 |
+| hard | gpt-6.2-astra `(high)` | gpt-6-astra `(high)` 9.12 | -0.19 [-0.75, +0.20] | 0.55 |
+| hard | gpt-6.2-sol `(xhigh)` | gpt-6-astra `(high)` 9.12 | -0.22 [-0.57, +0.15] | 0.96 |
+| hardest | gpt-6.2-astra `(xhigh)` | gpt-6-astra `(xhigh)` 9.35 | -0.17 [-0.45, +0.09] | 0.39 |
+
+The plan set a replacement rule for a same-family primary: lower bound above
+-0.5, point estimate no worse than -0.25, no more than 1.25x the time, no
+dearer. Astra 6.2 met it at medium on moderate text and at xhigh on hard work.
+It missed it at high (lower bound -0.75), on the five faithfulness cases (lower
+bound -0.64) and on the image cases (2.8 s against 2.0 s, both perfect).
+
+Verdicts:
+
+- **gpt-6.2-astra is the primary of `frontier_medium` and `frontier_xhigh`**,
+  so of the default rule, the low-confidence gate, the strict aliases'
+  `admission_fallback`, `settings.default_route` and `very_hard`. Those routes
+  carry tool traffic too, and these were text cases. Extending the verdict to
+  that traffic is the owner's decision, as the GPT-6 one was. gpt-6-astra is
+  each route's first fallback.
+- **gpt-6-astra keeps `hard`, `moderate_careful`, `high_harm` and
+  `images_need_vision`.** The last two now use `protected_medium`, a route
+  that is `frontier_medium` as it was. `high-consequence` and `vision-work`
+  are unchanged.
+- **gpt-6.2-sol `(low)` is the first equivalent for glm-5.3 on moderate
+  text**, ahead of gpt-6.1-sol, which it beat on time.
+- **gpt-6.2-astra `(high)` and gpt-6.2-sol `(xhigh)` join `hard-work`, and
+  gpt-6.2-astra `(medium)` joins `careful-moderate`**, as equivalents on the
+  same subscription at a lower `quota_cost`. Above 0.75 OpenAI pressure,
+  gpt-6-sol `(xhigh)` is still the stand-in for hard work. The two Sols are
+  the same price and were never compared directly.
+- Only the measured efforts are exposed: medium, high and xhigh for Astra 6.2,
+  low and xhigh for Sol 6.2. Sol 6.2 is not an image model here. Both keep
+  the conservative 400k window. No tool pair is added, and no model leaves
+  the pool.
+
+Every Astra 6.2 point estimate on faithful and hard work is a little below
+Astra 6. On the six checked hardest cases alone the gap is -0.27
+[-0.60, 0.00], and every point of it, read reply by reply, was a correct
+answer that a pattern missed (word order, LaTeX, a period in `w.mu`). The
+plan forbade regrading, so the scores stand. Under OpenAI pressure, hard work
+now goes to gpt-6.2-astra high from the 0.6 threshold to 0.75, then to
+gpt-6-sol xhigh. Astra
+6.2 writes about half the output tokens, which is most of its speed. Replayed
+from the Jev cache, the change moves 11 of the 171 routing cases from
+gpt-6-astra to gpt-6.2-astra at the same effort, and tier accuracy does not
+move.
 
 ## Evidence so far
 
