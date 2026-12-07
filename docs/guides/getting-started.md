@@ -35,7 +35,7 @@ Review these parts together:
    a different deployment.
 5. **Credentials.** Export `TYPESAFE_API_KEY` for Jev and
    `JEV_ROUTER_ADMIN_TOKEN` for strict control/execution. Clients supply their
-   upstream `Authorization` separately. See [environment reference](../reference/api.md#environment).
+   upstream `Authorization` separately. See [Deployment](../DEPLOYMENT.md).
 6. **Validation.** Run `uv run jev-router -c <your-config> check-config` before
    restarting. This checks configuration consistency, not live model availability.
 
@@ -76,13 +76,13 @@ answers use their explicit fallback; this is not equivalent to Jev selection.
 | `EXECUTION_OUTCOME_UNKNOWN` | Do not blindly retry: the provider may have executed. Inspect the session and follow its error guidance. |
 | Configuration unexpectedly differs | Check `JEV_ROUTER_CONFIG`, `JEV_ROUTER_UPSTREAM`, and the server's `-c` argument. Use the same config for inspection commands. |
 
-See the [full error contract](../SESSION_ROUTING.md) for response shapes and
+See `src/jev_router/sessions.py` and `src/jev_router/app.py` for response shapes and
 retry semantics. Record the session/request IDs when investigating; never put
 credentials or prompt text into a public issue.
 
 ## Next steps
 
 - [Use Pi](../../integrations/pi/README.md) for fresh coding sessions.
-- [Build a client](../SESSION_ROUTING.md) that consumes resolved metadata.
+- [Client integrations](../../integrations/README.md) that consume resolved metadata.
 - [Inspect decisions](operations.md) and replay them before changing policy.
 - [Deploy a service](../DEPLOYMENT.md) only after local execution works.

@@ -551,3 +551,43 @@ def test_every_shipped_rule_has_a_description():
     from jev_router.config import config_warnings
 
     assert config_warnings(load_config("router.yaml")) == []
+
+
+def test_unknown_condition_operator_is_refused(tmp_path):
+    with pytest.raises(ConfigError) as exc:
+        load_raw(
+            tmp_path,
+            lambda r: r["policy"]["rules"][1]["when"].update(
+                {"difficulty": {"max": 0.75}}
+            ),
+        )
+    assert "unknown operator(s) max" in str(exc.value)
+
+
+def test_conf_gte_on_noul_question_is_refused(tmp_path):
+    def add_noul(raw):
+        raw["questions"]["harmful"] = {"type": "noul", "instructions": "harm?"}
+        raw["policy"]["rules"].insert(
+            0,
+            {
+                "name": "harm_conf",
+                "when": {"harmful": {"gte": 0.8, "conf_gte": 0.5}},
+                "use": {"model": "big"},
+            },
+        )
+
+    with pytest.raises(ConfigError) as exc:
+        load_raw(tmp_path, add_noul)
+    assert "noul" in str(exc.value)
+    assert "conf_gte" in str(exc.value)
+
+
+def test_noul_question_in_low_confidence_is_refused(tmp_path):
+    def add_noul_gate(raw):
+        raw["questions"]["harmful"] = {"type": "noul", "instructions": "harm?"}
+        raw["policy"]["low_confidence"]["questions"].append("harmful")
+
+    with pytest.raises(ConfigError) as exc:
+        load_raw(tmp_path, add_noul_gate)
+    assert "noul" in str(exc.value)
+    assert "low_confidence" in str(exc.value)

@@ -22,3 +22,14 @@ jobs:
       - if: matrix.python-version == '3.13'
         run: uv run --no-sync pytest --cov=jev_router --cov-branch --cov-report=term-missing --cov-report=xml -ra
       - run: uv run --no-sync jev-router check-config
+      - run: uv run --no-sync ruff check src tests
+
+  pi-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm test
+        working-directory: integrations/pi

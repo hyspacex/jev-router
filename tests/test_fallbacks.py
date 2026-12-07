@@ -145,7 +145,7 @@ async def test_the_last_entry_keeps_its_answer_however_bad(laned_client):
 
 
 @respx.mock
-async def test_a_route_with_no_fallback_behaves_as_it_always_did(client):
+async def test_a_route_with_no_fallback_behaves_as_it_always_did(client):  # noqa: F811
     mock_jev(difficulty=2.0)
     respx.post(CHAT).mock(return_value=httpx.Response(429, json={"error": "slow down"}))
     resp = await client.post("/v1/chat/completions", json=chat_body())
@@ -294,7 +294,9 @@ async def test_a_provider_that_keeps_failing_is_skipped(laned, laned_client):
 
 
 @respx.mock
-async def test_an_open_provider_is_still_tried_when_it_is_the_only_entry(client, app_and_store):
+async def test_an_open_provider_is_still_tried_when_it_is_the_only_entry(  # noqa: F811
+    client, app_and_store  # noqa: F811
+):
     app, _store, _cfg = app_and_store
     router = app.state.router
     for _ in range(5):

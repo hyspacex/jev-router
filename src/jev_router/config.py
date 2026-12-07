@@ -1052,6 +1052,11 @@ class RouterConfig(Base):
                         problems.append(
                             f"{where}.low_confidence: unknown question {qid!r}"
                         )
+                    elif self.questions[qid].get("type") == "noul":
+                        problems.append(
+                            f"{where}.low_confidence: {qid!r} is a 'noul' question, "
+                            "which carries no confidence"
+                        )
                 # The skip reads a rubric's top level, so the question has to
                 # be a score, and it has to be one this gate looks at at all.
                 at = f"{where}.low_confidence.skip_when_top_is_noise"
@@ -1404,6 +1409,11 @@ class RouterConfig(Base):
 
         problems: list[str] = []
         known_providers = set(self.provider_names())
+        allowed_ops = (
+            frozenset({"in", "not_in", "eq", "gte", "lte", "conf_gte"})
+            | DISTRIBUTION_OPS
+            | SHIFT_KEYS
+        )
         shipped = where.startswith("policy.")
         for key, cond in when.items():
             if isinstance(cond, dict) and set(cond) & SHIFT_KEYS:
@@ -1428,6 +1438,16 @@ class RouterConfig(Base):
             if not isinstance(cond, dict):
                 problems.append(f"{where}.{key}: expected a mapping of comparisons")
                 continue
+            unknown_ops = sorted(set(cond) - allowed_ops)
+            if unknown_ops:
+                problems.append(
+                    f"{where}.{key}: unknown operator(s) {', '.join(unknown_ops)} "
+                    f"(known: {', '.join(sorted(allowed_ops))})"
+                )
+            if "conf_gte" in cond and self.questions[key].get("type") == "noul":
+                problems.append(
+                    f"{where}.{key}.conf_gte: a 'noul' question carries no confidence"
+                )
             if not distribution:
                 continue
             if self.questions[key].get("type") != "score":

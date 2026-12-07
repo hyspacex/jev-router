@@ -23,6 +23,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-cov>=7.1.0",
     "respx>=0.21",
+    "ruff>=0.11",
 ]
 # Only evals/import_public.py needs these. The router does not.
 evals = [
@@ -40,3 +41,10 @@ packages = ["src/jev_router"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E402"]

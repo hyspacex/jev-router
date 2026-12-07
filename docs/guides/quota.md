@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md) · [Project home](../../README.md)
 
-Quota affects new admissions, never an existing strict binding. For overlapping windows, use the [coherent-window configuration](../SEMANTIC_POLICY.md#quota-windows).
+Quota affects new admissions, never an existing strict binding. For overlapping windows, configure `quota.providers.<name>.windows` in `router.yaml`.
 
 Several providers are flat-rate subscriptions with a usage window rather than
 a metered bill. When one of them is being spent faster than its window, new

@@ -109,7 +109,10 @@ def test_the_shift_is_bounded_by_max_shift():
 
 def test_the_shift_is_proportional_to_pressure():
     cfg = shifting_config()
-    at = lambda p: route(cfg, answers=answers(difficulty=2.0), pressures={"cloud": p}).model
+
+    def at(p):
+        return route(cfg, answers=answers(difficulty=2.0), pressures={"cloud": p}).model
+
     assert at(0.0) == "big"
     assert at(0.4) == "big"    # cutoff 1.9
     assert at(0.6) == "small"  # cutoff 2.1

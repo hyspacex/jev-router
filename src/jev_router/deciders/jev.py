@@ -305,6 +305,20 @@ class JevDecider:
                 decision.state_builder = alias_cfg.state_builder
                 decision.reason = f"{reason}; {decision.reason}"
                 return decision
+            except RoutingError as exc:
+                if alias_cfg.session_mode != "strict":
+                    return Decision(
+                        model="",
+                        effort=None,
+                        rule="routing_error",
+                        reason=reason,
+                        fallback=True,
+                        routing_error=str(exc),
+                        jev_ms=jev_ms,
+                        state=state,
+                        state_builder=alias_cfg.state_builder,
+                        decider=self.name,
+                    )
             except Exception as exc:
                 log.warning("fallback decider failed: %s", type(exc).__name__)
 

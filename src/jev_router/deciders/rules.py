@@ -11,7 +11,7 @@ from typing import Any
 
 from ..config import AliasCfg, RouterConfig
 from ..features import Features
-from ..policy import evaluate
+from ..policy import select
 from .base import Decider, Decision, pressure_source, register_decider
 
 # Added to every heuristic difficulty score. This decider runs when Jev is
@@ -45,7 +45,7 @@ class RulesDecider:
         # Only answer the questions this alias actually asks about.
         answers = {k: v for k, v in answers.items() if k in alias_cfg.questions}
         pressures = self.pressures()
-        result = evaluate(self.config, alias_cfg, answers, features, pressures)
+        result = select(self.config, alias_cfg, answers, features, pressures)
         return Decision(
             model=result.model,
             effort=result.effort,
@@ -62,6 +62,11 @@ class RulesDecider:
             shifts=result.shifts,
             reordered=result.reordered,
             pressure_changed_the_outcome=result.pressure_changed_the_outcome,
+            lane=result.lane,
+            qualification_ref=result.qualification_ref,
+            counterfactual=result.counterfactual,
+            exclusions=result.exclusions,
+            evidence=result.evidence,
         )
 
     def _guess(self, features: Features) -> dict[str, dict[str, Any]]:

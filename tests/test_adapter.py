@@ -362,7 +362,7 @@ async def test_a_continuation_reports_the_effort_the_turn_moved_to(rig, router):
             {"type": "function_call_output", "call_id": "c1", "output": "ok"},
         ),
     )
-    line = next(l for l in rig.trace if "action=continuation" in l)
+    line = next(entry for entry in rig.trace if "action=continuation" in entry)
     assert "base=low" in line
     assert "effective=high" in line
 
@@ -835,7 +835,7 @@ async def test_nothing_with_message_text_is_written_down(rig, router, tmp_path, 
 async def test_the_trace_names_the_turn_the_action_and_the_efforts(rig, router):
     router.plan_answers = [change_plan("medium")]
     await send(rig, body(user_item("one", "m1")))
-    line = next(l for l in rig.trace if "action=change_effort" in l)
+    line = next(entry for entry in rig.trace if "action=change_effort" in entry)
     assert "turn=turn-0001" in line
     assert "base=low" in line
     assert "effective=medium" in line

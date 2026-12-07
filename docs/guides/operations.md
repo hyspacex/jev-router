@@ -264,7 +264,7 @@ prompts, the state Jev was shown, the assistant's last text, tool names) and
 never the conversation key, the owner, a request fingerprint or raw usage. The
 endpoints that write or call out (session feedback, eval cases, the Jev
 sandbox, config preview and apply) live outside `/router/audit`, behind the
-same token. They are listed in the [API reference](../reference/api.md).
+same token. They are defined in `src/jev_router/workbench.py`.
 
 A legacy conversation hash is not a client's native session ID, and one
 decision ID may span multiple turns: the unique log-row ID identifies each

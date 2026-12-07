@@ -13,7 +13,7 @@ move a session to a cheaper model when quota gets tight.
 
 [Get started](#quick-start) · [Documentation](docs/README.md) ·
 [Pi integration](integrations/pi/README.md) ·
-[Configuration](docs/reference/configuration.md)
+[Deployment](docs/DEPLOYMENT.md)
 
 ## Why use it?
 
@@ -163,7 +163,7 @@ just anonymous counts. If Jev fails, strict admission uses the alias’s explici
 existing binding when the classifier recovers.
 
 [Setup and configuration choices](docs/guides/getting-started.md) ·
-[How the policy selects a model](docs/SEMANTIC_POLICY.md) ·
+[Quota-aware routing](docs/guides/quota.md) ·
 [Model admission evidence](POOL.md)
 
 ## Connect a client
@@ -171,9 +171,9 @@ existing binding when the classifier recovers.
 | Client | Path |
 | --- | --- |
 | **Pi** | The [Pi extension](integrations/pi/README.md) resolves fresh work and uses the negotiated metadata. Start `/new`, then select `jev-router/auto`. |
-| **Your own client** | Implement [resolve and managed execution](docs/SESSION_ROUTING.md); the HTTP example above shows the minimum flow. |
+| **Your own client** | Implement `POST /router/resolve` and managed execution (`X-Router-*` headers); the HTTP example above shows the minimum flow. |
 | **Ordinary chat client** | Define a [legacy alias](docs/guides/legacy-routing.md) if the client cannot resolve sessions. It has different pin and fallback semantics. |
-| **Codex** | The [experimental adapter](docs/ADAPTIVE_EFFORT.md#trying-it-with-codex) is for a separately configured deployment, not the default onboarding path. |
+| **Codex** | The [experimental Codex adapter](integrations/codex/README.md) is for a separately configured deployment, not the default onboarding path. |
 
 The shipped config exposes strict `auto`. It also keeps the retired
 `auto-conserve`, which routes as `auto`, only for sessions bound under it.
@@ -189,12 +189,12 @@ configurations.
   that previews a router.yaml edit against recent admissions before applying
   it. Also feedback, storage and privacy, and retention.
 - [Deployment](docs/DEPLOYMENT.md): service setup, upgrades, backup, and rollback.
-- [API and CLI reference](docs/reference/api.md): endpoints, headers, environment
-  variables, and commands.
-- [Configuration reference](docs/reference/configuration.md): extend the pool and
-  policy through YAML; use Python only for new builders, deciders, or quota sources.
-- [Evaluation guide](docs/development/evaluation.md): distinguish offline replay,
-  live model results, and simulated quota behavior.
+- [Shipped configuration](router.yaml) and [Client integrations](integrations/README.md):
+  extend the pool and policy through YAML; use Python only for new builders, deciders, or quota sources.
+- [Model admission evidence](POOL.md) and [Live evaluation isolation](evals/ISOLATION.md):
+  admission verdicts and isolated benchmark setup.
+- [Evaluation reports](evals/reports/README.md): dated offline replay,
+  live model results, and simulated quota behavior indices.
 
 Run the offline test suite without spending provider quota:
 
@@ -223,7 +223,7 @@ uv run jev-router check-config
 - Live evaluations and model replies spend quota. Existing benchmarks do not
   establish savings or equivalent quality for another deployment.
 
-[Known issues](docs/reference/known-issues.md) · [Full documentation](docs/README.md)
+[Full documentation](docs/README.md)
 
 ## License
 

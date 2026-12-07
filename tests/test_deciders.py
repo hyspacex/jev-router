@@ -241,3 +241,53 @@ async def test_an_empty_draft_is_left_out_of_the_state(monkeypatch):
         decider = build_decider("jev", config, {"jev_client": client})
         decision = await decider.decide(feats("hello"), config.aliases["auto"])
     assert "draft_answer_from_a_fast_model" not in decision.state
+
+
+@respx.mock
+async def test_jev_fallback_preserves_quality_lane_routing_error(monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    config = make_config(
+        settings={"default_route": {"model": "big", "effort": "medium"}},
+        quality_lanes={
+            "small-only": {
+                "description": "small only",
+                "qualification_ref": "POOL.md: test fixture",
+                "qualified": [
+                    {"model": "small", "effort": "high", "qualification_ref": "POOL.md: small"}
+                ],
+                "conservative_default": {"model": "small", "effort": "high"},
+            }
+        },
+        policy={
+            "rules": [
+                {
+                    "name": "tools_lane",
+                    "lane": "small-only",
+                    "when": {"has_tools": True},
+                    "use": {"model": "small", "effort": "high"},
+                }
+            ],
+            "default": {"model": "big", "effort": "medium"},
+        },
+    )
+    respx.post(JEV_URL).mock(return_value=httpx.Response(503, text="unavailable"))
+    request = feats(
+        "inspect screenshot",
+        tools=[{"type": "function", "function": {"name": "inspect", "parameters": {}}}],
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "inspect screenshot"},
+                    {"type": "image_url", "image_url": {"url": "https://example.test/img.png"}},
+                ],
+            }
+        ],
+    )
+    async with httpx.AsyncClient() as client:
+        decider = build_decider("jev", config, {"jev_client": client})
+        decision = await decider.decide(request, config.aliases["auto"])
+    assert decision.fallback is True
+    assert decision.rule == "routing_error"
+    assert decision.routing_error
+    assert decision.model == ""

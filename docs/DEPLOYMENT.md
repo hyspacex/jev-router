@@ -246,11 +246,11 @@ one, an admission with no classifier answer returns `NO_SAFE_ADMISSION` instead
 of guessing. Whatever it binds is as fixed as any other binding.
 
 The full contract, the headers a client sends and the fourteen error codes are
-in [`SESSION_ROUTING.md`](SESSION_ROUTING.md).
+defined in `src/jev_router/sessions.py` and `src/jev_router/app.py`.
 
 The between-turn effort experiment is a third opt-in on top of this and is off
-in the shipped file. Do not turn it on without reading
-[`ADAPTIVE_EFFORT.md`](ADAPTIVE_EFFORT.md): `active` needs a deployment
+in the shipped file. Do not turn it on without checking
+[the Codex adapter guide](../integrations/codex/README.md) and [qualification records](qualification/): `active` needs a deployment
 somebody has qualified, and `check-config` refuses it otherwise.
 
 ## Beyond loopback

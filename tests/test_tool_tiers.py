@@ -105,9 +105,12 @@ def test_refresh_does_not_promote_unqualified_pairs():
 
 def test_gpt62_pairs_sit_only_in_the_lanes_they_were_measured_for():
     cfg = load_config("router.yaml")
-    lanes = lambda model, effort: sorted(
-        name for name, lane in cfg.quality_lanes.items() if lane.allows(model, effort)
-    )
+
+    def lanes(model, effort):
+        return sorted(
+            name for name, lane in cfg.quality_lanes.items() if lane.allows(model, effort)
+        )
+
     assert lanes("gpt-6.2-sol", "low") == ["moderate-work"]
     assert lanes("gpt-6.2-sol", "xhigh") == ["hard-work"]
     assert lanes("gpt-6.2-astra", "medium") == ["careful-moderate"]

@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 import yaml
 
-from jev_router.config import UPSTREAM_ENV, RouterConfig, load_config
+from jev_router.config import UPSTREAM_ENV, RouterConfig
 from jev_router.pins import Store
 
 

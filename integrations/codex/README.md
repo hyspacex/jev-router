@@ -9,5 +9,5 @@ separate configuration with eligible Responses profiles. The production auto
 pool currently declares Chat Completions, so do not point the Codex adapter at
 that pool and assume a protocol conversion will occur.
 
-See `docs/ADAPTIVE_EFFORT.md` for the qualification procedure, opt-ins and
+See `docs/qualification/` and `examples/adaptive-effort.yaml` for the qualification procedure, opt-ins and
 protocol limitations. Use an isolated configuration/database for experiments.

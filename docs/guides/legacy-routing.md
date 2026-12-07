@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md) · [Project home](../../README.md)
 
-This guide describes custom aliases with `session_mode: legacy` (also the schema default when omitted). **The shipped `auto` alias is strict**, so these pin and fallback rules do not describe its execution. See [strict sessions](../SESSION_ROUTING.md).
+This guide describes custom aliases with `session_mode: legacy` (also the schema default when omitted). **The shipped `auto` alias is strict**, so these pin and fallback rules do not describe its execution. See [Getting started](getting-started.md).
 
 ## How it works
 
