@@ -364,6 +364,9 @@ public final class AppStore {
         }
 
         rememberProject(path)
+        if let decision {
+            rememberDecisionWorkspace(decision.decisionID, path: result.projectPath ?? path)
+        }
         Task { await launcher.focus(threadID: result.hostThreadID, focusURL: result.focusURL, projectPath: result.projectPath) }
         // Build the receipt before resetDraft() clears the override.
         let launchedReceipt = decision.map { receipt($0, status: .launched, result: result, started: started) }
@@ -427,7 +430,11 @@ public final class AppStore {
             if let link = decision.focusURL, let url = URL(string: link) { _ = await deps.opener.open(url) }
             return
         }
-        await launcher.focus(threadID: decision.hostThreadID, focusURL: decision.focusURL, projectPath: decision.workspacePath)
+        await launcher.focus(
+            threadID: decision.hostThreadID,
+            focusURL: decision.focusURL,
+            projectPath: workspacePath(for: decision)
+        )
     }
 
     /// `↑ Escalate`: ask the router for the next stronger qualified target, start it
@@ -437,24 +444,37 @@ public final class AppStore {
             notice = "This thread can't be escalated from JevBar."
             return
         }
+        let path = workspacePath(for: decision)
+        if host == .t3Code && (path == nil || path?.isEmpty == true) {
+            notice = "Escalation failed: No workspace path known for this thread."
+            return
+        }
         let started = ContinuousClock.now
+        let esc: EscalateResponse
         do {
-            let esc = try await deps.client.escalate(EscalateRequest(
+            esc = try await deps.client.escalate(EscalateRequest(
                 decisionID: decision.decisionID, host: host, hostThreadID: threadID,
                 hostCatalog: deps.config.catalog(for: host), note: note
             ))
-            feedbackSent[decision.decisionID] = .tooWeak  // The router records this implicitly.
-            let prompt = esc.handoffPromptTemplate
-                ?? "Continue the work from thread \(threadID). Re-read the workspace state before changing anything."
-            let path = decision.workspacePath
-            let command = NativeLaunchCommand(
-                host: host,
-                prompt: prompt,
-                workspace: Workspace(kind: .project, path: path, strategy: .root),
-                binding: esc.targetBinding,
-                idempotencyKey: esc.escalationDecisionID
-            )
+        } catch {
+            notice = "Escalation failed: \(Self.describe(error))"
+            noteHealth(error)
+            return
+        }
+
+        let prompt = esc.handoffPromptTemplate
+            ?? "Continue the work from thread \(threadID). Re-read the workspace state before changing anything."
+        let command = NativeLaunchCommand(
+            host: host,
+            prompt: prompt,
+            workspace: Workspace(kind: .project, path: path, strategy: .root),
+            binding: esc.targetBinding,
+            idempotencyKey: esc.escalationDecisionID
+        )
+        do {
             let result = try await launcher.launch(command)
+            feedbackSent[decision.decisionID] = .tooWeak  // The router records this implicitly.
+            rememberDecisionWorkspace(esc.escalationDecisionID, path: result.projectPath ?? path)
             await launcher.focus(threadID: result.hostThreadID, focusURL: result.focusURL, projectPath: result.projectPath)
             let ms = Self.milliseconds(since: started)
             try? await deps.client.receipt(ReceiptRequest(
@@ -465,7 +485,13 @@ public final class AppStore {
             await refreshStatus()
         } catch {
             notice = "Escalation failed: \(Self.describe(error))"
-            noteHealth(error)
+            let ms = Self.milliseconds(since: started)
+            try? await deps.client.receipt(ReceiptRequest(
+                decisionID: esc.escalationDecisionID, status: .failed, host: host,
+                hostThreadID: nil, observedBinding: nil,
+                override: OverrideInfo(overridden: false), launchLatencyMs: ms, focusHandle: nil
+            ))
+            await refreshStatus()
         }
     }
 
@@ -589,6 +615,16 @@ public final class AppStore {
         deps.preferences.set(host.rawValue, Keys.host(path))
     }
 
+    private func rememberDecisionWorkspace(_ decisionID: String, path: String?) {
+        guard let path, !path.isEmpty else { return }
+        deps.preferences.set(path, Keys.decisionWorkspace(decisionID))
+    }
+
+    private func workspacePath(for decision: RecentDecision) -> String? {
+        if let path = decision.workspacePath, !path.isEmpty { return path }
+        return deps.preferences.string(Keys.decisionWorkspace(decision.decisionID))
+    }
+
     private func noteHealth(_ error: Error) {
         switch error as? RouterError {
         case .unauthorized?: health = .unauthorized
@@ -616,6 +652,7 @@ public final class AppStore {
         static let recentProjects = "recentProjects"
         static let routerURL = "routerURL"
         static func host(_ path: String) -> String { "host:\(path)" }
+        static func decisionWorkspace(_ decisionID: String) -> String { "workspace:\(decisionID)" }
     }
 
     public static func savedRouterURL(_ prefs: any KeyValueStore) -> URL? {

@@ -329,6 +329,37 @@ struct AppStoreTests {
         #expect(h.store.feedbackSent["old"] == .tooWeak)
     }
 
+    @Test func escalationUsesRememberedWorkspaceWhenStatusOmitsPath() async throws {
+        let h = Harness()
+        h.store.prompt = "Initial task"
+        await h.store.commit()
+        let withoutPath = RecentDecision(
+            decisionID: "ndec_1",
+            createdAt: Date(),
+            title: "Initial task",
+            host: "t3_code",
+            hostThreadID: "t_1",
+            harness: "codex",
+            model: "gpt-6.2-sol",
+            effort: "medium",
+            workspacePath: nil
+        )
+        await h.store.escalate(withoutPath, note: "need stronger")
+        let escalated = try #require(h.t3.commands.get().last)
+        #expect(escalated.workspace.path == "/Users/hy/Developer/jev-router")
+    }
+
+    @Test func failedEscalationPostsFailedReceipt() async throws {
+        struct Boom: Error {}
+        let h = Harness(t3Result: { _ in throw Boom() })
+        await h.store.refreshStatus()
+        await h.store.escalate(h.store.status.recentDecisions[0])
+        let receipt = try #require(h.bodies("receipt").first)
+        #expect(receipt["decision_id"] as? String == "ndec_esc")
+        #expect(receipt["status"] as? String == "failed")
+        #expect(h.store.notice?.contains("Escalation failed") == true)
+    }
+
     @Test func routerURLValidation() {
         let h = Harness()
         #expect(!h.store.updateRouterURL("not a url"))

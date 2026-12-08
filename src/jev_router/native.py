@@ -602,12 +602,21 @@ class NativeService:
 
     def escalate(self, req: EscalateRequest) -> dict[str, Any]:
         row = self._thread(req.decision_id, req.host, req.host_thread_id)
-        key, rung = self._actual(row)
+        key, initial_rung = self._actual(row)
+        rung = initial_rung
         turns = self.store.turns(row["decision_id"], 2**63 - 1, 1)
         if turns and turns[0]["observed_target"]["target_key"] == key:
             rung = turns[0]["observed_target"]["effort"]
         rung = req.current_effort or rung
+        ladder = self.cfg.targets[key].effort_ladder if key in self.cfg.targets else []
+        if initial_rung in ladder and rung in ladder and ladder.index(initial_rung) > ladder.index(rung):
+            rung = initial_rung
         rank = self.rank(key, rung)
+        initial_rank = self.rank(key, initial_rung)
+        if rank is None:
+            rank = initial_rank
+        elif initial_rank is not None:
+            rank = max(rank, initial_rank)
         if rank is None:
             raise NativeError(409, "unqualified_binding", "Current binding has no qualified lane")
         host = req.target_host or row["host"]
