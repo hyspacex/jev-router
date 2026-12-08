@@ -544,9 +544,15 @@ async def get_config(request: Request) -> Response:
     verdicts, newest first, at most PREVIEW_MAX. Reads only.
     """
     router = request.app.state.router
-    window = _window(request.query_params, {"window"})
+    window = _window(request.query_params, {"window", "proposal"})
     if isinstance(window, Response):
         return window
+    proposal = request.query_params.get("proposal")
+    if proposal:
+        from .native_http import authorized
+
+        if not authorized(request):
+            return _error("native control credential required", 401)
     since = _since(window)
     counts = {
         (alias, rule): n for alias, rule, n in router.sessions.admission_rule_counts(since)
@@ -561,6 +567,12 @@ async def get_config(request: Request) -> Response:
     )
     body["knife_edge"] = knife_edge(rows, router.config)
     body["quota_sources"] = quota_sources(router.config)
+    if proposal:
+        from .native_signals import proposal_preview
+
+        text = body.get("yaml")
+        service = router.native
+        body["native_proposal"] = proposal_preview(service, proposal, text) if service and text else None
     return _json(body)
 
 

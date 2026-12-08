@@ -590,3 +590,21 @@ sensitive to a provider's quota pressure. Tune the calm numbers first, with
 every quota source disabled, and only then decide what `max_shift` each rule
 should carry. The tuner searches the base thresholds and does not touch the
 shifts.
+
+## Native Pilot (2026-12)
+
+The December pilot provisionally admits the pairs below for native coding
+threads. Each row is a harness, model, and effort combination. The pilot
+policy may steer quota-sensitive requests between pairs in the same lane
+when the host catalog confirms that the pair is available.
+
+| Lane | Preferred pair | Alternative in the same lane |
+| --- | --- | --- |
+| `native_fast` | Antigravity · `gemini-4-neon` · `low` | Codex · `gpt-6.2-sol` · `low` |
+| `native_workhorse` | Codex · `gpt-6.2-sol` · `medium` | Antigravity · `gemini-4-neon` · `medium` |
+| `native_hard` | Codex · `gpt-6.2-sol` · `high` | Claude Code · `claude-opus-5-5` · `medium` |
+| `native_frontier` | Claude Code · `claude-opus-5-5` · `high` | Codex · `gpt-6.2-sol` · `xhigh` |
+
+These are provisional admissions for T3 Code and Omnigent. Outcome and
+latency comparisons still need whole-harness trials. Per-turn effort changes
+ship disabled pending the prompt-cache probe for each harness.

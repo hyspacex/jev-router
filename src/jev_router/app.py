@@ -62,6 +62,10 @@ from .policy import (
 )
 from .policy import finalize as policy_finalize
 from .providers import ProviderBreakers, merge_pressures
+from .native import NativeService
+from .native_http import NATIVE_ROUTES
+from .native_quota import NativeQuota
+from .native_store import NativeStore
 from .quota import QuotaMonitor
 from .scrub import (
     PREVIEW_MAX_CHARS,
@@ -225,6 +229,7 @@ class Router:
             "pressures": self.pressures,
         }
         self.decider = build_decider(config.settings.decider, config, deps)
+        self.native = self._native_service()
         # One waiting room per session and turn, so two concurrent plan
         # requests for one turn do not each buy a classifier call.
         self._turn_locks: dict[tuple[str, str], _TurnGuard] = {}
@@ -285,7 +290,18 @@ class Router:
             log.exception("could not read quota status")
         return status
 
+    def _native_service(self) -> NativeService | None:
+        if not self.config.native_orchestration.enabled:
+            return None
+        return NativeService(
+            self.config, NativeStore(self.store, log_state=self.config.settings.log_state),
+            NativeQuota(self.config, self.quota), lambda: self.decider,
+        )
+
     async def aclose(self) -> None:
+        if self.native:
+            await self.native.quota.stop()
+            await self.native.stop_assessments()
         await self.quota.stop()
         await self.upstream.aclose()
         await self.jev_client.aclose()
@@ -325,6 +341,7 @@ class Router:
         does it, so its decisions replay under it.
         """
         old_quota = self.quota
+        old_native = self.native
         quota = QuotaMonitor(config)
         for name, state in quota.states.items():
             before = old_quota.states.get(name)
@@ -351,7 +368,12 @@ class Router:
             self.breakers.state_for(name)
         self.sessions.cfg = config.session_routing
         self.store.log_state = config.settings.log_state
+        self.native = self._native_service()
         self.store.snapshot_running_config(config)
+        if old_native:
+            await old_native.quota.stop()
+        if self.native:
+            self.native.quota.start()
         try:
             await old_quota.stop()
         except Exception:  # noqa: BLE001 - quota may never fail a request
@@ -3905,6 +3927,8 @@ async def _lifespan(app: Starlette) -> AsyncIterator[None]:
         router.quota.start()
     except Exception:  # noqa: BLE001 - quota may never stop the router starting
         log.exception("could not start the quota poller, routing without it")
+    if router.native:
+        router.native.quota.start()
     try:
         yield
     finally:
@@ -3932,6 +3956,7 @@ def create_app(config: RouterConfig, store: Store | None = None) -> Starlette:
         Route("/router/feedback", post_feedback, methods=["POST"]),
         Route("/router/feedback", list_feedback, methods=["GET"]),
         Route("/router/resolve", resolve_session, methods=["POST"]),
+        *NATIVE_ROUTES,
         Route("/router/turn-plan", turn_plan, methods=["POST"]),
         Route(
             "/router/turn-plan/{plan_id}/reconcile",

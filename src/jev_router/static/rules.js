@@ -45,10 +45,24 @@ function renderRules(kind) {
   R.top.className = "grid rules" + (kind === "data" ? " still" : "");
   R.head.replaceChildren(...rulesHead());
   R.top.replaceChildren(ladderPanel(), add(el("div", "rside"), rulersPanel(), settingsPanel()));
+  const proposal = S.rules.native_proposal;
+  if (proposal && S.draft === null && S.proposalLoaded !== proposal.id) {
+    S.draft = proposal.draft_yaml;
+    S.draftBase = S.rules.config_hash;
+    S.proposalLoaded = proposal.id;
+    S.passed = null;
+    S.editor.ta.value = S.draft;
+  }
   syncEditor();
   R.report.replaceChildren();
+  if (proposal && S.draft === proposal.draft_yaml) {
+    const summary = band("Native routing proposal", null, "prv");
+    summary.append(el("p", null, proposal.headline));
+    summary.append(el("p", "t3", `On ${proposal.labeled_threads} labeled threads, ${proposal.before_weak} needed stronger routing. The recorded host catalogs would still leave ${proposal.remaining_weak} without a stronger binding.`));
+    R.report.append(summary);
+  }
   if (S.report) R.report.append(previewPanel(S.report));
-  R.work.classList.toggle("split", !!S.report);
+  R.work.classList.toggle("split", !!R.report.children.length);
   requestAnimationFrame(stackLabels);
 }
 

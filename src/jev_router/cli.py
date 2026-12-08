@@ -101,6 +101,9 @@ def cmd_check_config(args: argparse.Namespace) -> int:
     for name, lane in config.quality_lanes.items():
         pairs = ", ".join(f"{q.model}({q.effort or '-'})" for q in lane.qualified)
         print(f"  lane {name}: [{pairs}] ref={lane.qualification_ref or '-'}")
+    native = config.native_orchestration
+    if native.enabled:
+        print(f"  native:    host={native.default_host} targets=[{', '.join(native.targets)}]")
     for name in config.provider_names():
         quota = config.quota_cfg(name)
         source = "none"
@@ -1209,6 +1212,39 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         store.close()
 
 
+def cmd_signals(args: argparse.Namespace) -> int:
+    import time
+
+    from .native import NativeService
+    from .native_adapters import OmnigentAdapter, T3CodeAdapter
+    from .native_quota import NativeQuota
+    from .native_store import NativeStore
+    from .native_types import ProjectRef
+    from .pins import Store
+    from .quota import QuotaMonitor
+
+    config = _load(args.config)
+    if not config.native_orchestration.enabled:
+        print("Native orchestration is disabled", file=sys.stderr)
+        return 2
+    projects = [ProjectRef(path=str(Path(path).expanduser().resolve())) for path in args.t3_project or [Path.cwd()]]
+    adapters = [
+        T3CodeAdapter(args.t3_binary, projects=projects),
+        OmnigentAdapter(args.omnigent_url, args.omnigent_binary, config=config.native_orchestration),
+    ]
+    store = Store(config.settings.db_path, config.settings.log_state, config.settings.turn_text_max_chars)
+    try:
+        service = NativeService(
+            config, NativeStore(store, log_state=config.settings.log_state),
+            NativeQuota(config, QuotaMonitor(config)), lambda: None,
+        )
+        result = service.collect_signals(adapters, since_ts=time.time() - 86400 * args.days)
+        print(json.dumps(result, indent=2))
+    finally:
+        store.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # Imported here, as `serve` imports uvicorn here: the adapter is a client
     # and pulls in the HTTP stack, which `check-config` has no use for.
@@ -1286,6 +1322,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_quota.add_argument("--json", action="store_true")
     p_quota.set_defaults(func=cmd_quota)
+
+    p_signals = sub.add_parser("signals", help="collect native thread signals and draft eval proposals")
+    p_signals.add_argument("--days", type=int, default=7, choices=range(1, 31), metavar="1-30")
+    p_signals.add_argument("--t3-project", action="append", help="project path to inspect (defaults to cwd)")
+    p_signals.add_argument("--t3-binary", default=os.environ.get("JEV_ROUTER_T3_BINARY", "t3"))
+    p_signals.add_argument("--omnigent-url", default=os.environ.get("JEV_ROUTER_OMNIGENT_URL"))
+    p_signals.add_argument("--omnigent-binary", default=os.environ.get("JEV_ROUTER_OMNIGENT_BINARY", "omni"))
+    p_signals.set_defaults(func=cmd_signals)
 
     p_sess = sub.add_parser("sessions", help="inspect or close strict session bindings")
     p_sess.add_argument("action", choices=["list", "show", "close", "reconcile"])

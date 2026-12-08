@@ -63,6 +63,8 @@ const S = {
   rwin: "7d",
   rules: null,
   rulesJson: "",
+  proposal: null,
+  proposalLoaded: null,
   ruleset: "policy",
   draft: null,        // the edited text, or null while the editor follows the server
   draftBase: null,    // the config hash the draft was started from
@@ -296,7 +298,7 @@ function parseHash() {
   }
   if (name === "rules") {
     const w = params.get("w");
-    return {view: "rules", win: WINDOWS.includes(w) ? w : "7d"};
+    return {view: "rules", win: WINDOWS.includes(w) ? w : "7d", proposal: params.get("proposal")};
   }
   if (name.startsWith("s=")) return {view: "session", sid: name.slice(2) || null, slug: null};
   return {view: "session", sid: null, slug: name};
@@ -402,7 +404,9 @@ async function refresh(kind) {
       }
       S.cfgHash = S.overview.config_hash;
     } else if (S.view === "rules") {
-      const response = await api("/router/config?window=" + encodeURIComponent(S.rwin));
+      const query = new URLSearchParams({window: S.rwin});
+      if (S.proposal) query.set("proposal", S.proposal);
+      const response = await api("/router/config?" + query);
       if (gen !== S.gen) return;
       if (response.status === 401) return unauthorized();
       if (!response.ok) throw new Error("HTTP " + response.status);
@@ -560,6 +564,12 @@ function onHash() {
   } else if (route.view === "sessions") {
     S.filters = route.filters;
   } else if (route.view === "rules") {
+    if (route.proposal !== S.proposal) {
+      S.proposal = route.proposal;
+      S.proposalLoaded = null;
+      S.rules = null;
+      S.rulesJson = "";
+    }
     if (route.win !== S.rwin) {
       S.rwin = route.win;
       S.rules = null;

@@ -732,6 +732,115 @@ class QualityLaneCfg(Base):
         return self.qualification_ref
 
 
+NativeHost = Literal["t3_code", "omnigent"]
+NativeStakes = Literal["quick", "normal", "careful"]
+
+
+class NativeHostCfg(Base):
+    provider_instance_id: str | None = None
+    driver_kind: str | None = None
+    harness_id: str | None = None
+    effort_option_key: str | None = None
+
+
+class NativeTargetCfg(Base):
+    harness: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    effort_option_key: str = Field(min_length=1)
+    effort_ladder: list[str] = Field(min_length=1)
+    cache_safe_effort_change: Literal["verified", "up_only", False] = False
+    hosts: dict[NativeHost, NativeHostCfg] = Field(min_length=1)
+
+    @field_validator("cache_safe_effort_change", mode="before")
+    @classmethod
+    def _pending_probe(cls, value: Any) -> Any:
+        # The design's provisional `verify` keeps changes disabled.
+        return False if value in ("verify", "false") else value
+
+    @model_validator(mode="after")
+    def _check_target(self) -> NativeTargetCfg:
+        if len(set(self.effort_ladder)) != len(self.effort_ladder) or not all(self.effort_ladder):
+            raise ValueError("effort_ladder must contain unique, nonempty rungs")
+        for host, binding in self.hosts.items():
+            if host == "t3_code" and not (binding.provider_instance_id and binding.driver_kind):
+                raise ValueError("t3_code needs provider_instance_id and driver_kind")
+            if host == "omnigent" and not binding.harness_id:
+                raise ValueError("omnigent needs harness_id")
+        return self
+
+
+class NativeQuotaBindingCfg(Base):
+    source: Literal["codexbar"] = "codexbar"
+    codexbar_provider: str = Field(pattern=CODEXBAR_ID.pattern)
+    enabled: bool = True
+
+
+class NativeStakesCfg(Base):
+    label: str = ""
+    min_lane: str | None = None
+    preferred_lane_cap: str | None = None
+    allow_quota_steering: bool = True
+    protected: bool = False
+
+
+class NativePairCfg(Base):
+    target: str
+    effort: str
+    qualification_ref: str = Field(min_length=1)
+    equivalent: bool = False
+
+    def as_pair(self) -> tuple[str, str]:
+        return self.target, self.effort
+
+
+class NativeLaneCfg(Base):
+    pairs: list[NativePairCfg] = Field(min_length=1)
+
+
+class NativeOrchestrationCfg(Base):
+    enabled: bool = False
+    default_host: NativeHost = "t3_code"
+    launch_timeout_ms: int = Field(default=1500, gt=0)
+    turn_timeout_ms: int = Field(default=500, gt=0)
+    short_turn_fast_path: bool = True
+    quota_bindings: dict[str, NativeQuotaBindingCfg] = Field(default_factory=dict)
+    stakes: dict[NativeStakes, NativeStakesCfg] = Field(default_factory=dict)
+    targets: dict[str, NativeTargetCfg] = Field(default_factory=dict)
+    # Listed weakest to strongest. Quota steering stays within each lane.
+    lanes: dict[str, NativeLaneCfg] = Field(default_factory=dict)
+    # Maps existing policy rule names to native lane names at zero pressure.
+    rule_lanes: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_lanes(self) -> NativeOrchestrationCfg:
+        if self.enabled and not self.lanes:
+            raise ValueError("enabled native orchestration needs qualified lanes")
+        seen: set[tuple[str, str]] = set()
+        for name, lane in self.lanes.items():
+            for pair in lane.pairs:
+                target = self.targets.get(pair.target)
+                if target is None or pair.effort not in target.effort_ladder:
+                    raise ValueError(f"lanes.{name}: unknown target/effort {pair.as_pair()!r}")
+                if not pair.qualification_ref.strip() or pair.as_pair() in seen:
+                    raise ValueError(f"lanes.{name}: missing qualification or duplicate pair {pair.as_pair()!r}")
+                seen.add(pair.as_pair())
+        ranks = {name: index for index, name in enumerate(self.lanes)}
+        for name, stakes in self.stakes.items():
+            for lane in (stakes.min_lane, stakes.preferred_lane_cap):
+                if lane is not None and lane not in ranks:
+                    raise ValueError(f"stakes.{name}: unknown lane {lane!r}")
+            if stakes.min_lane and stakes.preferred_lane_cap:
+                if ranks[stakes.min_lane] > ranks[stakes.preferred_lane_cap]:
+                    raise ValueError(f"stakes.{name}: lane floor exceeds the cap")
+        for name, lane in self.rule_lanes.items():
+            if lane not in ranks:
+                raise ValueError(f"rule_lanes.{name}: unknown lane {lane!r}")
+        for harness in self.quota_bindings:
+            if not any(target.harness == harness for target in self.targets.values()):
+                raise ValueError(f"quota_bindings.{harness}: unknown native harness")
+        return self
+
+
 class RouterConfig(Base):
     settings: Settings
     providers: dict[str, ProviderCfg] = Field(default_factory=dict)
@@ -747,6 +856,7 @@ class RouterConfig(Base):
     session_routing: SessionRoutingCfg = Field(default_factory=SessionRoutingCfg)
     semantic_policy: SemanticPolicyCfg = Field(default_factory=SemanticPolicyCfg)
     quality_lanes: dict[str, QualityLaneCfg] = Field(default_factory=dict)
+    native_orchestration: NativeOrchestrationCfg = Field(default_factory=NativeOrchestrationCfg)
     experiments: ExperimentsCfg = Field(default_factory=ExperimentsCfg)
     # Names for a score question's levels, for the dashboard. Written as
     # `questions.<id>.labels` and lifted out at load, so nothing that sends a
@@ -1646,7 +1756,23 @@ def check_registry_names(cfg: RouterConfig) -> list[str]:
             f"settings.fallback_decider: unknown decider {cfg.settings.fallback_decider!r}"
         )
     problems.extend(check_qualification_reports(cfg))
+    problems.extend(check_native_qualifications(cfg))
     return problems
+
+
+def check_native_qualifications(cfg: RouterConfig) -> list[str]:
+    if not cfg.native_orchestration.lanes:
+        return []
+    bases = [Path(cfg.config_path).resolve().parent, Path.cwd()] if cfg.config_path else [Path.cwd()]
+    pool = next((base / "POOL.md" for base in bases if (base / "POOL.md").is_file()), None)
+    headings = set(re.findall(r"^#{1,6}[ \t]+(.+?)\s*$", pool.read_text(), re.M)) if pool else set()
+    return [
+        f"native_orchestration.lanes.{name}: qualification_ref {pair.qualification_ref!r} "
+        "must name a heading in POOL.md"
+        for name, lane in cfg.native_orchestration.lanes.items()
+        for pair in lane.pairs
+        if pair.qualification_ref.strip().removeprefix("POOL.md: ") not in headings
+    ]
 
 
 def check_qualification_reports(cfg: RouterConfig) -> list[str]:

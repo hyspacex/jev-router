@@ -71,6 +71,76 @@ codexbar:
   stale_after_seconds: 1800              # tracked subscriptions
   include_external_subscriptions: true
 
+native_orchestration:
+  enabled: true
+  default_host: t3_code
+  launch_timeout_ms: 1500
+  turn_timeout_ms: 500
+  short_turn_fast_path: true
+  # These links stay dormant while codexbar.enabled is false.
+  quota_bindings:
+    codex: { source: codexbar, codexbar_provider: codex }
+    antigravity: { source: codexbar, codexbar_provider: antigravity }
+    claudeAgent: { source: codexbar, codexbar_provider: claude }
+  stakes:
+    quick: { label: Quick, preferred_lane_cap: native_fast }
+    normal: { label: Normal }
+    careful: { label: Careful, min_lane: native_frontier, protected: true }
+  targets:
+    antigravity_neon:
+      harness: antigravity
+      model: gemini-4-neon
+      effort_option_key: thought_level
+      effort_ladder: [low, medium, high]
+      cache_safe_effort_change: false
+      hosts:
+        t3_code: { provider_instance_id: antigravity, driver_kind: antigravity }
+        omnigent: { harness_id: antigravity, effort_option_key: effort }
+    codex_sol:
+      harness: codex
+      model: gpt-6.2-sol
+      effort_option_key: reasoningEffort
+      effort_ladder: [low, medium, high, xhigh]
+      cache_safe_effort_change: false
+      hosts:
+        t3_code: { provider_instance_id: codex, driver_kind: codex }
+        omnigent: { harness_id: codex, effort_option_key: effort }
+    claude_opus:
+      harness: claudeAgent
+      model: claude-opus-5-5
+      effort_option_key: effort
+      effort_ladder: [low, medium, high, xhigh, max]
+      cache_safe_effort_change: false
+      hosts:
+        t3_code: { provider_instance_id: claudeAgent, driver_kind: claudeAgent }
+        omnigent: { harness_id: claude-code, effort_option_key: effort }
+  # Lane order runs from weakest to strongest. The first pair is preferred.
+  lanes:
+    native_fast:
+      pairs:
+        - { target: antigravity_neon, effort: low, qualification_ref: Native Pilot (2026-12) }
+        - { target: codex_sol, effort: low, equivalent: true, qualification_ref: Native Pilot (2026-12) }
+    native_workhorse:
+      pairs:
+        - { target: codex_sol, effort: medium, qualification_ref: Native Pilot (2026-12) }
+        - { target: antigravity_neon, effort: medium, equivalent: true, qualification_ref: Native Pilot (2026-12) }
+    native_hard:
+      pairs:
+        - { target: codex_sol, effort: high, qualification_ref: Native Pilot (2026-12) }
+        - { target: claude_opus, effort: medium, equivalent: true, qualification_ref: Native Pilot (2026-12) }
+    native_frontier:
+      pairs:
+        - { target: claude_opus, effort: high, qualification_ref: Native Pilot (2026-12) }
+        - { target: codex_sol, effort: xhigh, equivalent: true, qualification_ref: Native Pilot (2026-12) }
+  rule_lanes:
+    very_hard: native_frontier
+    hard: native_hard
+    high_harm: native_frontier
+    moderate_careful: native_hard
+    moderate_tools: native_workhorse
+    moderate: native_workhorse
+    easy: native_fast
+
 # An account or subscription that several models share. Rate limits, outages
 # and quota all belong to the provider, not to the model.
 #
