@@ -218,14 +218,15 @@ class NativeStore:
                     override_reason = COALESCE(?, override_reason),
                     launch_status = CASE WHEN launch_status='launched'
                         THEN launch_status ELSE ? END,
-                    launch_latency_ms = COALESCE(?, launch_latency_ms),
+                    launch_latency_ms = CASE WHEN launch_status='launched' AND ? != 'launched'
+                        THEN launch_latency_ms ELSE COALESCE(?, launch_latency_ms) END,
                     title = COALESCE(?, title),
                     focus_handle = COALESCE(?, focus_handle)
                 WHERE decision_id = ? AND (? IS NULL OR host_thread_id IS NULL OR host_thread_id = ?)
                 """,
                 (
                     thread, json.dumps(structured(observed)) if observed else None,
-                    int(overridden), reason, req.status, req.launch_latency_ms,
+                    int(overridden), reason, req.status, req.status, req.launch_latency_ms,
                     self.text(req.title, scrub.TITLE_MAX_CHARS), structured(req.focus_handle, 512),
                     req.decision_id, thread, thread,
                 ),
