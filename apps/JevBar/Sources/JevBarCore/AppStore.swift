@@ -98,6 +98,8 @@ public final class AppStore {
     public private(set) var host: HostID = .t3Code
     public private(set) var workspace: WorkspaceChoice = .scratch
     public private(set) var t3EnvironmentID: String?
+    /// The runtime mode every T3 Code thread starts in, escalations included.
+    public private(set) var t3RuntimeMode: T3RuntimeMode = .default
     private var diskProjects: [ProjectRef] = []
     private var t3Inventory = T3Inventory()
     public private(set) var preview: PreviewState = .idle
@@ -132,6 +134,9 @@ public final class AppStore {
         self.draftKey = deps.newKey()
         if let raw = deps.preferences.string(Keys.lastHost), let h = HostID(rawValue: raw) { host = h }
         t3EnvironmentID = deps.preferences.string(Keys.lastT3Environment)
+        // A choice saved in settings wins over config.json.
+        t3RuntimeMode = deps.preferences.string(Keys.t3RuntimeMode).flatMap(T3RuntimeMode.init(rawValue:))
+            ?? deps.config.t3RuntimeMode ?? .default
         if let cached = deps.preferences.string(Keys.t3Inventory),
            let inventory = try? JSONDecoder().decode(T3Inventory.self, from: Data(cached.utf8)) {
             t3Inventory = inventory
@@ -497,7 +502,8 @@ public final class AppStore {
             workspace: targetWorkspace,
             binding: chosen,
             idempotencyKey: request.idempotencyKey,
-            projectTitle: projectTitle
+            projectTitle: projectTitle,
+            runtimeMode: runtimeMode(for: request.host)
         )
 
         guard let launcher else {
@@ -524,6 +530,9 @@ public final class AppStore {
         if chosen == nil, let reason = notice {
             let model = result.observedBinding?.model ?? "\(host.label)'s default model"
             notice = "\(reason) Launched with \(model)."
+        }
+        if let hostNotice = result.notice {
+            notice = notice.map { "\($0) \(hostNotice)" } ?? hostNotice
         }
         // Build the receipt before resetDraft() clears the override.
         let launchedReceipt = decision.map { receipt($0, status: .launched, result: result, started: started) }
@@ -630,11 +639,13 @@ public final class AppStore {
             prompt: prompt,
             workspace: workspace,
             binding: esc.targetBinding,
-            idempotencyKey: esc.escalationDecisionID
+            idempotencyKey: esc.escalationDecisionID,
+            runtimeMode: runtimeMode(for: host)
         )
         do {
             let result = try await launcher.launch(command)
             feedbackSent[decision.decisionID] = .tooWeak  // The router records this implicitly.
+            if let hostNotice = result.notice { notice = hostNotice }
             rememberDecisionWorkspace(esc.escalationDecisionID, workspace: workspace, path: result.projectPath ?? workspace.path)
             let focusPath = workspace.environmentID == nil ? result.projectPath : nil
             await launcher.focus(threadID: result.hostThreadID, focusURL: result.focusURL, projectPath: focusPath)
@@ -683,6 +694,16 @@ public final class AppStore {
     }
 
     public var tokenSource: TokenSource { deps.client.tokens.resolve().source }
+
+    /// Saves the T3 runtime mode for later launches. It wins over `t3_runtime_mode` in config.json.
+    public func setT3RuntimeMode(_ mode: T3RuntimeMode) {
+        t3RuntimeMode = mode
+        deps.preferences.set(mode.rawValue, Keys.t3RuntimeMode)
+    }
+
+    private func runtimeMode(for host: HostID) -> T3RuntimeMode? {
+        host == .t3Code ? t3RuntimeMode : nil
+    }
 
     // MARK: Helpers
 
@@ -826,6 +847,7 @@ public final class AppStore {
         static let t3Inventory = "t3Inventory"
         static let recentProjects = "recentProjects"
         static let routerURL = "routerURL"
+        static let t3RuntimeMode = "t3RuntimeMode"
         static func host(_ path: String) -> String { "host:\(path)" }
         static func decisionWorkspace(_ decisionID: String) -> String { "workspace:\(decisionID)" }
         static func decisionTarget(_ decisionID: String) -> String { "workspaceTarget:\(decisionID)" }

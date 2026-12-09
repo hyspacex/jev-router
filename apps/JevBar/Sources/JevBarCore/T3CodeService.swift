@@ -65,6 +65,13 @@ public enum T3InventoryUpdate: Sendable {
     case projects(machine: T3Machine, rows: [ProjectRef]?)
 }
 
+/// The local T3 server could not be reached over MCP. Thrown before any tool
+/// runs, so nothing was started and a caller may fall back to the CLI.
+public struct T3ServerUnreachable: Error, LocalizedError, Sendable, Equatable {
+    public let reason: String
+    public var errorDescription: String? { reason }
+}
+
 /// Uses the external MCP tools exposed by the local T3 server. T3 forwards
 /// calls with an environmentId through its existing peer link.
 public struct T3CodeService: Sendable {
@@ -76,6 +83,7 @@ public struct T3CodeService: Sendable {
     private let runner: any ProcessRunner
     private let transport: any HTTPTransport
     private let home: URL
+    private let clientIDs = T3ClientIDCache()
 
     public init(
         executable: String? = ExecutableLocator.find("t3"),
@@ -137,7 +145,7 @@ public struct T3CodeService: Sendable {
         let start = ContinuousClock.now
         let links: [T3Machine]
         do {
-            links = try await withSession(operate: false, timeout: 3) { session in
+            links = try await withSession(access: .read, timeout: 3) { session in
                 try await session.call("t3_environment_links", [:], as: EnvironmentLinks.self, timeout: 15).links
             }.filter { $0.id != nil }
         } catch {
@@ -168,7 +176,7 @@ public struct T3CodeService: Sendable {
                                  publish: @Sendable (T3InventoryUpdate) async -> Void) async {
         let start = ContinuousClock.now
         do {
-            let projects = try await withSession(operate: false, timeout: 3) { session in
+            let projects = try await withSession(access: .read, timeout: 3) { session in
                 try await session.projects(environmentID: machine.id, timeout: timeout)
             }
             t3Log.debug("project list \(machine.label, privacy: .public): \(projects.count) projects in \(String(describing: start.duration(to: .now)), privacy: .public)")
@@ -181,21 +189,36 @@ public struct T3CodeService: Sendable {
         }
     }
 
+    /// `t3_thread_launch` arguments for a registered project on a linked machine.
     static func launchArguments(_ command: NativeLaunchCommand) throws -> [String: JSONValue] {
         let workspace = command.workspace
         guard workspace.kind == .project, let environmentID = workspace.environmentID, !environmentID.isEmpty,
               let projectID = workspace.projectID, !projectID.isEmpty else {
             throw LaunchError.failed("Choose a registered T3 project on the linked machine.")
         }
+        var arguments = threadArguments(command, projectID: projectID)
+        arguments["environmentId"] = .string(environmentID)
+        return arguments
+    }
+
+    /// `t3_thread_launch` arguments for a project on this Mac. No `environmentId`:
+    /// the local server runs it.
+    static func localLaunchArguments(_ command: NativeLaunchCommand, projectID: String) -> [String: JSONValue] {
+        threadArguments(command, projectID: projectID)
+    }
+
+    private static func threadArguments(_ command: NativeLaunchCommand, projectID: String) -> [String: JSONValue] {
+        let workspace = command.workspace
         let title = command.prompt.split(whereSeparator: \.isNewline).first.map {
             String($0.trimmingCharacters(in: .whitespaces).prefix(80))
         }
         var arguments: [String: JSONValue] = [
-            "environmentId": .string(environmentID), "projectId": .string(projectID),
+            "projectId": .string(projectID),
             "title": .string(title.flatMap { $0.isEmpty ? nil : $0 } ?? "JevBar task"),
             "message": .string(command.prompt), "generateTitle": .bool(true),
             "clientRequestId": .string(command.idempotencyKey),
         ]
+        if let mode = command.runtimeMode { arguments["runtimeMode"] = .string(mode.rawValue) }
         if let binding = command.binding, let provider = binding.providerInstanceID ?? binding.harnessID,
            let model = binding.model {
             var selection: [String: JSONValue] = ["instanceId": .string(provider), "model": .string(model)]
@@ -212,7 +235,8 @@ public struct T3CodeService: Sendable {
             }
             arguments["modelSelection"] = .object(selection)
         }
-        if workspace.strategy == .worktree {
+        // Scratch and new projects always run in the folder itself, as with the CLI.
+        if workspace.kind == .project, workspace.strategy == .worktree {
             var strategy: [String: JSONValue] = ["type": .string("worktree"), "baseRef": .string(workspace.baseRef ?? "HEAD")]
             if let branch = command.branch, !branch.isEmpty { strategy["branch"] = .string(branch) }
             arguments["workspaceStrategy"] = .object(strategy)
@@ -222,9 +246,9 @@ public struct T3CodeService: Sendable {
 
     func launch(_ command: NativeLaunchCommand) async throws -> LaunchResult {
         let args = try Self.launchArguments(command)
-        let launched = try await withSession(operate: true, timeout: 35) { session in
+        let launched = try await withSession(access: .launch(command.runtimeMode), timeout: 35) { session in
             do {
-                return try await session.startThread(args)
+                return try await session.startThread(args, mode: command.runtimeMode)
             } catch LaunchError.failed(let message) where args["modelSelection"] == nil
                 && message.contains("the project has no default model") {
                 // T3 returns this before it creates a thread. Choose from the linked machine's catalog.
@@ -234,9 +258,53 @@ public struct T3CodeService: Sendable {
                     ["environmentId": environment], as: Capabilities.self)
                 guard let model = capabilities.preferredModel else { throw LaunchError.failed(message) }
                 fallback["modelSelection"] = .object(model)
-                return try await session.startThread(fallback)
+                return try await session.startThread(fallback, mode: command.runtimeMode)
             }
         }
+        return result(launched, command: command, environmentID: command.workspace.environmentID, projectPath: nil)
+    }
+
+    /// Starts a thread on this Mac over MCP. `projectID` is the id `t3 project add`
+    /// just printed, if any. Without one, JevBar looks the folder up in T3's project
+    /// list; a folder T3 doesn't know is registered with `register` first. A project
+    /// id T3 no longer knows is registered again and the launch retried once.
+    ///
+    /// Throws `T3ServerUnreachable` when no MCP session could be opened.
+    func launchLocal(_ command: NativeLaunchCommand, path: String, projectID: String?,
+                     register: @escaping @Sendable () async throws -> String?) async throws -> LaunchResult {
+        let launched = try await withSession(access: .launch(command.runtimeMode), timeout: 35) { session in
+            var registered = false
+            func registeredProjectID() async throws -> String {
+                registered = true
+                if let id = try await register() { return id }
+                if let id = try await session.projectID(at: path) { return id }
+                throw LaunchError.failed("T3 Code did not register \(path) as a project.")
+            }
+            var id = projectID ?? command.workspace.projectID
+            if id == nil { id = try await session.projectID(at: path) }
+            let first: String
+            if let id { first = id } else { first = try await registeredProjectID() }
+            do {
+                return try await session.startThread(Self.localLaunchArguments(command, projectID: first), mode: command.runtimeMode)
+            } catch LaunchError.failed(let message) where !registered && Self.looksLikeMissingProject(message) {
+                let fresh = try await registeredProjectID()
+                return try await session.startThread(Self.localLaunchArguments(command, projectID: fresh), mode: command.runtimeMode)
+            }
+        }
+        return result(launched, command: command, environmentID: localEnvironmentID(), projectPath: path)
+    }
+
+    /// T3's ways of saying it doesn't know a project. Newer builds say
+    /// "No T3 Code project matches '<path>'" or "No active project found for '<id>'".
+    static func looksLikeMissingProject(_ message: String) -> Bool {
+        let text = message.lowercased()
+        guard text.contains("project") else { return false }
+        return text.contains("not found") || text.contains("no project") || text.contains("unknown")
+            || text.contains("no t3 code project") || text.contains("no active project")
+    }
+
+    private func result(_ launched: ThreadLaunch, command: NativeLaunchCommand, environmentID: String?,
+                        projectPath: String?) -> LaunchResult {
         let observed = launched.modelSelection.map { model in
             HostBinding(providerInstanceID: model.instanceId, model: model.model,
                         options: model.options.map { options in
@@ -244,10 +312,34 @@ public struct T3CodeService: Sendable {
                         })
         }
         return LaunchResult(hostThreadID: launched.threadId,
-                            focusURL: Self.focusLink(launched.link, environmentID: command.workspace.environmentID,
-                                                     threadID: launched.threadId),
+                            focusURL: Self.focusLink(launched.link, environmentID: environmentID, threadID: launched.threadId),
                             observedBinding: T3CodeLauncher.observed(observed, requested: command.binding),
-                            projectPath: nil)
+                            projectPath: projectPath,
+                            notice: launched.notice)
+    }
+
+    /// This Mac's T3 environment id, used to build a thread link when T3 returns only a chip.
+    private func localEnvironmentID() -> String? {
+        let file = home.appending(path: "userdata/environment-id")
+        let id = (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return id?.isEmpty == false ? id : nil
+    }
+
+    /// T3 refuses a runtime mode broader than the session's own, or above an
+    /// organization's limit, or one the provider doesn't offer. These are T3's
+    /// own messages (`resolveRuntimeMode`, `managedRuntimeModeCeilingMessage`).
+    static func isRuntimeModeRefusal(_ message: String) -> Bool {
+        message.contains("runtime_mode_escalation_denied")
+            || message.range(of: #"runtime mode \S+ is broader than parent mode"#, options: .regularExpression) != nil
+            || message.range(of: #"does not offer runtime mode"#) != nil
+            || message.range(of: #" limits threads to "#) != nil
+    }
+
+    /// The mode T3 says the session runs at: "… broader than parent mode auto."
+    static func parentMode(in message: String) -> T3RuntimeMode? {
+        guard let range = message.range(of: "parent mode ") else { return nil }
+        let word = message[range.upperBound...].prefix { !$0.isWhitespace && $0 != "." && $0 != "," }
+        return T3RuntimeMode(rawValue: String(word))
     }
 
     private static func focusLink(_ link: String?, environmentID: String?, threadID: String) -> String? {
@@ -304,49 +396,58 @@ public struct T3CodeService: Sendable {
         let threadId: String
         let link: String?
         let modelSelection: Selection?
+        let runtimeMode: String?
+        /// Set by JevBar, not T3: why the thread runs in another mode than asked.
+        var notice: String?
+
+        enum CodingKeys: String, CodingKey { case threadId, link, modelSelection, runtimeMode }
     }
 
     private struct Runtime: Decodable { let origin: URL }
-    private struct Credential: Decodable {
+    private struct IssuedSession: Decodable {
         let sessionId: String
         let token: String
     }
 
-    private func endpoint() throws -> URL {
+    /// What a session is for. Reads use a CLI session. Launches ask T3's OAuth flow
+    /// for a token that may start threads in the chosen mode.
+    private enum SessionAccess {
+        case read
+        case launch(T3RuntimeMode?)
+
+        var operates: Bool {
+            if case .launch = self { return true }
+            return false
+        }
+    }
+
+    /// How to give the bearer back when the session ends.
+    private enum Credential: Sendable {
+        case cliSession(String)
+        case oauth(String, T3LaunchGrant)
+    }
+
+    /// The local server's origin, such as `http://127.0.0.1:3773`.
+    private func origin() -> URL? {
         let file = home.appending(path: "userdata/server-runtime.json")
         guard let data = try? Data(contentsOf: file), let runtime = try? JSONDecoder().decode(Runtime.self, from: data),
               ["http", "https"].contains(runtime.origin.scheme),
               ["127.0.0.1", "localhost", "[::1]"].contains(runtime.origin.host),
               runtime.origin.user == nil, runtime.origin.password == nil else {
-            throw LaunchError.hostUnavailable("The local T3 Code server is unavailable.")
+            return nil
         }
-        return runtime.origin.appending(path: "mcp")
+        return runtime.origin
     }
 
+    /// Opens an MCP session, runs `run`, then closes and revokes it. Any failure
+    /// before `run` starts becomes `T3ServerUnreachable`: no tool has run yet.
     private func withSession<T: Sendable>(
-        operate: Bool, timeout: TimeInterval, run: (Session) async throws -> T
+        access: SessionAccess, timeout: TimeInterval, run: (Session) async throws -> T
     ) async throws -> T {
         guard let executable else { throw LaunchError.hostUnavailable("T3 Code CLI not found.") }
-        let url = try endpoint()
-        // Check the running server before asking the CLI for a short-lived bearer.
-        let probe = try await transport.send(HTTPRequest(method: "GET", url: url, timeout: min(timeout, 1)))
-        guard probe.status == 401 else {
-            throw LaunchError.hostUnavailable("The local T3 Code server did not advertise MCP authentication.")
-        }
-        var args = ["auth", "session", "issue", "--base-dir", home.path, "--subject", "mcp-client",
-                    "--scope", "orchestration:read", "--ttl", "2m", "--label", "JevBar", "--json"]
-        if operate { args += ["--scope", "orchestration:operate"] }
-        let result = try await runner.run(executable, args)
-        if !result.succeeded {
-            t3Log.error("auth session issue exit=\(result.exitCode) err=\(result.stderr.prefix(300), privacy: .public)")
-        }
-        guard result.succeeded, let auth = try? JSONDecoder().decode(Credential.self, from: Data(result.stdout.utf8)) else {
-            throw LaunchError.failed("T3 Code could not issue a JevBar session.")
-        }
-        var session = Session(url: url, transport: transport, token: auth.token, timeout: timeout)
+        let (session, credential) = try await openSession(executable: executable, access: access, timeout: timeout)
         let outcome: Result<T, Error>
         do {
-            try await session.initialize()
             outcome = .success(try await run(session))
         } catch {
             outcome = .failure(error)
@@ -354,9 +455,92 @@ public struct T3CodeService: Sendable {
         // Await cleanup even when a refresh or launch was cancelled.
         await Task.detached {
             await session.close()
-            _ = try? await runner.run(executable, ["auth", "session", "revoke", "--base-dir", home.path, auth.sessionId])
+            await revoke(credential, executable: executable)
         }.value
         return try outcome.get()
+    }
+
+    private func revoke(_ credential: Credential, executable: String) async {
+        switch credential {
+        case .cliSession(let id):
+            _ = try? await runner.run(executable, ["auth", "session", "revoke", "--base-dir", home.path, id])
+        case .oauth(let token, let grant):
+            await grant.revoke(token)
+        }
+    }
+
+    private func openSession(executable: String, access: SessionAccess,
+                             timeout: TimeInterval) async throws -> (Session, Credential) {
+        func unreachable(_ reason: String) -> T3ServerUnreachable { T3ServerUnreachable(reason: reason) }
+        guard let origin = origin() else { throw unreachable("The local T3 Code server is unavailable.") }
+        let url = origin.appending(path: "mcp")
+        // Check the running server before asking for a bearer.
+        let probe: HTTPResponse
+        do {
+            probe = try await transport.send(HTTPRequest(method: "GET", url: url, timeout: min(timeout, 1)))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw unreachable("The local T3 Code server did not answer: \(error.localizedDescription)")
+        }
+        guard probe.status == 401 else {
+            throw unreachable("The local T3 Code server did not advertise MCP authentication.")
+        }
+
+        var granted: (token: String, credential: Credential)?
+        var shortfall: T3RuntimeMode?
+        if case .launch(let mode?) = access {
+            let grant = T3LaunchGrant(origin: origin, executable: executable, home: home, runner: runner,
+                                      transport: transport, clientIDs: clientIDs)
+            do {
+                let token = try await grant.token(access: mode)
+                granted = (token, .oauth(token, grant))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Older T3 builds have no OAuth endpoints. A CLI session still launches, capped at Supervised.
+                t3Log.error("T3 did not grant \(mode.rawValue, privacy: .public): \(String(describing: error), privacy: .public)")
+                shortfall = mode
+            }
+        }
+        let (token, credential): (String, Credential)
+        if let granted {
+            (token, credential) = granted
+        } else {
+            let issued = try await issueCLISession(executable: executable, operate: access.operates)
+            (token, credential) = (issued.token, .cliSession(issued.sessionId))
+        }
+
+        var session = Session(url: url, transport: transport, token: token, timeout: timeout, ungrantedMode: shortfall)
+        do {
+            try await session.initialize()
+        } catch {
+            await session.close()
+            await revoke(credential, executable: executable)
+            if error is CancellationError { throw error }
+            throw unreachable("The local T3 Code server did not start an MCP session: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+        }
+        return (session, credential)
+    }
+
+    /// `t3 auth session issue`: a two-minute bearer for JevBar. Threads it starts are capped at Supervised.
+    private func issueCLISession(executable: String, operate: Bool) async throws -> IssuedSession {
+        var args = ["auth", "session", "issue", "--base-dir", home.path, "--subject", "mcp-client",
+                    "--scope", "orchestration:read", "--ttl", "2m", "--label", "JevBar", "--json"]
+        if operate { args += ["--scope", "orchestration:operate"] }
+        let result: ProcessResult
+        do {
+            result = try await runner.run(executable, args)
+        } catch {
+            throw T3ServerUnreachable(reason: "T3 Code could not issue a JevBar session: \(error.localizedDescription)")
+        }
+        if !result.succeeded {
+            t3Log.error("auth session issue exit=\(result.exitCode) err=\(result.stderr.prefix(300), privacy: .public)")
+        }
+        guard result.succeeded, let issued = try? JSONDecoder().decode(IssuedSession.self, from: Data(result.stdout.utf8)) else {
+            throw T3ServerUnreachable(reason: "T3 Code could not issue a JevBar session.")
+        }
+        return issued
     }
 
     private struct Session: Sendable {
@@ -364,6 +548,8 @@ public struct T3CodeService: Sendable {
         let transport: any HTTPTransport
         let token: String
         let timeout: TimeInterval
+        /// The mode JevBar asked T3 to grant but didn't get, so the session is capped at Supervised.
+        var ungrantedMode: T3RuntimeMode?
         var id: String?
         var version: String?
 
@@ -412,13 +598,56 @@ public struct T3CodeService: Sendable {
             return projects
         }
 
-        func startThread(_ arguments: [String: JSONValue]) async throws -> ThreadLaunch {
+        /// Starts the thread. If T3 refuses the requested runtime mode, starts it once
+        /// more without one, so T3 uses the session's own mode, and says so in `notice`.
+        func startThread(_ arguments: [String: JSONValue], mode: T3RuntimeMode?) async throws -> ThreadLaunch {
+            do {
+                return try await startThread(arguments)
+            } catch LaunchError.failed(let message) where mode != nil && arguments["runtimeMode"] != nil
+                && T3CodeService.isRuntimeModeRefusal(message) {
+                t3Log.error("runtime mode refused: \(message, privacy: .public)")
+                var retry = arguments
+                retry["runtimeMode"] = nil
+                var launched = try await startThread(retry)
+                let used = launched.runtimeMode.flatMap(T3RuntimeMode.init(rawValue:))
+                    ?? T3CodeService.parentMode(in: message)
+                let requested = mode?.label ?? "that mode"
+                let usedLabel = used.map { "\($0.label) mode" } ?? "T3's default mode"
+                launched.notice = ungrantedMode != nil
+                    ? "T3 didn't grant \(requested), so the thread started in \(usedLabel)."
+                    : "T3 refused \(requested), so the thread started in \(usedLabel)."
+                return launched
+            }
+        }
+
+        private func startThread(_ arguments: [String: JSONValue]) async throws -> ThreadLaunch {
             // Retry a lost reply with the original credential and client request ID.
             do {
                 return try await call("t3_thread_launch", arguments, as: ThreadLaunch.self)
             } catch let error as URLError where error.code == .networkConnectionLost || error.code == .timedOut {
                 return try await call("t3_thread_launch", arguments, as: ThreadLaunch.self)
             }
+        }
+
+        /// The id of the active local project whose folder is `path`, if T3 has one.
+        func projectID(at path: String) async throws -> String? {
+            let wanted = Self.canonical(path)
+            var cursor = 0
+            repeat {
+                let page = try await call("t3_project_list", ["cursor": .number(Double(cursor)), "limit": .number(100)],
+                                          as: ProjectPage.self, timeout: 10)
+                if let row = page.projects.first(where: {
+                    $0.archivedAt == nil && $0.deletedAt == nil && Self.canonical($0.workspaceRoot) == wanted
+                }) {
+                    return row.id
+                }
+                guard let next = page.nextCursor, next > cursor else { return nil }
+                cursor = next
+            } while true
+        }
+
+        private static func canonical(_ path: String) -> String {
+            URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
         }
 
         func call<T: Decodable>(_ name: String, _ arguments: [String: JSONValue], as: T.Type,

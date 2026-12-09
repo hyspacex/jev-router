@@ -2,7 +2,7 @@
 
 JevBar is the macOS front door for jev-router's native orchestration (design: `docs/NATIVE_ORCHESTRATION_DESIGN.md` §6). Press `⌥Space`, type a task, press `↵`. JevBar asks jev-router which harness, model and effort fit, starts an ordinary thread in T3 Code or Omnigent, brings it to front, and reports what launched. The menu bar shows subscription pace, recent routed threads with one-click feedback, and the weekly rule nudge.
 
-JevBar never sees provider credentials and never proxies inference. The host (T3 Code or Omnigent) signs in and runs the harness. JevBar only passes `--provider`, `--model` and `--option` to the host.
+JevBar never sees provider credentials and never proxies inference. The host (T3 Code or Omnigent) signs in and runs the harness. JevBar only tells the host which model, model options and runtime mode to use.
 
 ## Requirements
 
@@ -94,18 +94,61 @@ Click the diamond for the popover. From top to bottom:
 - At most one weekly nudge. **Preview** opens `/dashboard#rules?proposal=<id>` (or the proposal's `preview_url`). Nothing changes until you apply it in the dashboard.
 - The last notice from JevBar, if any, on one orange line. Hover it for the full text.
 - Recent: the last five threads. The icon shows the host, the subtitle shows harness, model, effort and the linked machine. Click a row to focus the thread. Hover a row to swap its age for `👍` (good fit) and `↑` (too weak). A verdict you already sent stays visible. Right-click for **Too strong** and **Escalate to a stronger model** (calls `/router/native/escalate`, starts the returned target in the same project with the handoff prompt, and posts a receipt for the new thread).
-- Footer: **Dashboard**, the settings gear (router URL and admin token) and quit.
+- Footer: **Dashboard**, the settings gear and quit. Settings hold the router URL, the admin token, and **T3 permission mode**: the runtime mode every T3 Code thread starts in (Supervised, Auto-accept edits, Auto or Full access; Full access by default). Your pick is saved and wins over `t3_runtime_mode` in `config.json`. It applies to escalations too.
 
 ## How launches reach the hosts
 
-T3 Code (Stage A in §5.1, no T3 changes needed):
+T3 Code launches go through the T3 server's MCP tool `t3_thread_launch`, so JevBar can set the runtime mode. JevBar reads the server address from `~/.t3/userdata/server-runtime.json`.
 
-```sh
-echo "<prompt>" | t3 thread start --provider codex --model gpt-6.2-sol --option reasoningEffort=high \
-  --worktree origin/main --generate-title --json -- /path/to/project -
+T3 caps a thread at the mode its caller's session allows. A session from `t3 auth session issue` allows only Supervised, so each launch gets its own token through T3's MCP sign-in (OAuth), with the chosen mode as its access:
+
+1. `POST /oauth/mcp/register` with the client name and the redirect URI `http://127.0.0.1/jevbar/callback`. The client id is kept in memory, one per server.
+2. `t3 auth pairing create --ttl 2m --label "JevBar sign-in" --json` gives a one-time pairing code.
+3. `POST /oauth/mcp/decision` approves the request with that code, the chosen access (for example `full-access`), a PKCE challenge and a random state. T3 answers with a redirect URL. Nothing listens there; JevBar reads the code from it and checks the state.
+4. `POST /oauth/mcp/token` swaps the code and the PKCE verifier for a bearer token.
+
+JevBar uses that token for the launch only and revokes it with `POST /oauth/mcp/revoke` when the launch is done. It never stores the token and never logs it, the pairing code, the authorization code or the verifier. A pairing code that was not used is revoked with `t3 auth pairing revoke`. Linked machines get the same token, so a link with full access can start a thread in the chosen mode too.
+
+If any of these steps fails (an older T3 without the endpoints, an expired pairing code), JevBar launches with a two-minute `t3 auth session issue` session as before. T3 then refuses any mode above Supervised, JevBar retries without the mode, and the notice says, for example, "T3 didn't grant Full access, so the thread started in Supervised mode." Reading machines and project lists always uses `t3 auth session issue`.
+
+A launch on this Mac sends:
+
+```json
+{
+  "projectId": "<T3 project id>",
+  "title": "<first line of the prompt>",
+  "message": "<prompt>",
+  "generateTitle": true,
+  "clientRequestId": "<idempotency key>",
+  "runtimeMode": "full-access",
+  "modelSelection": { "instanceId": "codex", "model": "gpt-6.2-sol",
+                      "options": [{ "id": "reasoningEffort", "value": "high" }] },
+  "workspaceStrategy": { "type": "worktree", "baseRef": "origin/main", "branch": "<branch>" }
+}
 ```
 
-Every key in the router's `host_binding.options` becomes one `--option key=value`. The prompt always goes on stdin, the same as the Python `T3CodeAdapter`. If T3 does not know the project yet, JevBar runs `t3 project add -- <path>` and retries once. The thread id comes from `threadId` in the JSON output and the thread `link` is sent back as the receipt's `focus_handle`. Focus runs `t3 app -- <project>` and falls back to opening the link.
+A launch on a linked machine sends the same arguments plus `"environmentId"`. `modelSelection` is left out when the router gave no target, so T3 uses its default model. `workspaceStrategy` is only sent for a worktree in a project; Scratch and New project run in the folder itself. Every key in the router's `host_binding.options` becomes one entry in `options`.
+
+Finding the project on this Mac:
+
+- A project T3 already knows carries its id from T3's project list.
+- Any other folder is looked up by path with `t3_project_list`. If T3 doesn't know it, JevBar runs `t3 project add -- <path>` first. That command prints `Added project <id> (<title>) at <path>.`, and JevBar reads the id from it. If it prints nothing useful, JevBar looks the folder up again.
+- Scratch and New project create the folder, run `git init -b main` if needed, then `t3 project add --title <name> -- <path>`.
+- If T3 says a saved project id no longer exists, JevBar registers the folder again and retries once.
+
+When things go wrong:
+
+- **T3 server not reachable over MCP** (no `server-runtime.json`, connection refused, or no session could be opened). JevBar falls back to the CLI and shows "Started in T3's default mode: T3 server not reachable over MCP." The CLI has no runtime mode flag, so the thread gets that machine's default mode:
+
+  ```sh
+  echo "<prompt>" | t3 thread start --provider codex --model gpt-6.2-sol --option reasoningEffort=high \
+    --worktree origin/main --generate-title --json -- /path/to/project -
+  ```
+
+  If T3 does not know the project yet, JevBar runs `t3 project add -- <path>` and retries once. Linked machines have no CLI fallback.
+- **T3 refuses the mode.** This is a safety net. T3 won't start a thread in a mode broader than the session's own, above an organization's limit, or one the provider doesn't offer. JevBar starts it once more without `runtimeMode`, with the same `clientRequestId`, and shows which mode T3 used, for example "T3 refused Full access, so the thread started in Auto mode." Other errors are shown as they are, with no retry.
+
+The thread id comes from `threadId` in the reply, and the thread link is sent back as the receipt's `focus_handle`. When T3 returns a thread chip instead of a URL, JevBar builds `t3code://threads/<environment>/<thread>`; on this Mac the environment id comes from `~/.t3/userdata/environment-id`. Focus runs `t3 app -- <project>` for local threads and falls back to opening the link.
 
 Omnigent follows the Python `OmnigentAdapter` in `src/jev_router/native_adapters.py`. Omnigent always needs a routed target, so there is no fail-open launch on this host.
 
@@ -123,6 +166,7 @@ Optional `~/.config/jevbar/config.json`; any field you leave out keeps its defau
   "scratch_path": "~/Developer/Scratch",
   "new_project_root": "~/Developer",
   "status_poll_seconds": 30,
+  "t3_runtime_mode": "full-access",
   "target_keys": { "codex_sol": "codex", "antigravity_neon": "antigravity", "claude_opus": "claudeAgent" },
   "catalogs": {
     "t3_code": { "targets": [
@@ -132,6 +176,8 @@ Optional `~/.config/jevbar/config.json`; any field you leave out keeps its defau
   }
 }
 ```
+
+`t3_runtime_mode` is the runtime mode T3 Code threads start in: `approval-required` (Supervised), `auto-accept-edits`, `auto` or `full-access`. Left out, it is `full-access`. A mode picked in the popover settings wins over it. An unknown value is ignored.
 
 `catalogs` is the `host_catalog` JevBar sends with every launch, per host. The defaults match the `native_orchestration.targets` example in the design doc: Codex `gpt-6.2-sol`, Antigravity `gemini-4-neon` and Claude `claude-opus-5-5` for both hosts. `target_keys` maps router.yaml target keys to catalog entries so `alternatives` from the router can be launched from `⌘E`.
 
@@ -145,6 +191,9 @@ Sources/JevBarCore/
   RouterClient.swift          URLSession client, HTTPTransport, Keychain/env token resolution
   Process.swift               ProcessRunner, executable lookup, URLOpener
   HostLauncher.swift          T3CodeLauncher, OmnigentLauncher
+  T3CodeService.swift         T3 MCP session: linked machines, project lists, t3_thread_launch
+  T3RuntimeMode.swift         T3 runtime modes: wire values, labels, one-line summaries
+  T3LaunchGrant.swift         T3 MCP sign-in (OAuth) for a launch token with the chosen mode
   ContextDetector.swift       project scan, ranking, window-title matching, base ref
   Config.swift                defaults, config.json, preferences store
   Formatting.swift            durations, ages, quota order and hot check

@@ -266,6 +266,21 @@ struct MenuBarView: View {
                     }
                 }
             }
+            VStack(alignment: .leading, spacing: 4) {
+                fieldLabel("T3 permission mode")
+                Picker("T3 permission mode", selection: Binding(
+                    get: { store.t3RuntimeMode },
+                    set: { store.setT3RuntimeMode($0) }
+                )) {
+                    ForEach(T3RuntimeMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+                Text(store.t3RuntimeMode.summary).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
             if let settingsMessage {
                 Text(settingsMessage).font(.system(size: 11)).foregroundStyle(.secondary)
             }

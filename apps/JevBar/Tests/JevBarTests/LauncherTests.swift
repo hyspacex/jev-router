@@ -20,6 +20,14 @@ private func command(
                         binding: binding, idempotencyKey: "launch-1", projectTitle: kind == .project ? nil : "Scratch", branch: branch)
 }
 
+/// A T3 server JevBar can't reach over MCP, so local launches use `t3 thread start`.
+/// The home folder has no server-runtime.json, so nothing touches the network.
+func offlineT3Service() -> T3CodeService {
+    T3CodeService(executable: "/bin/t3", runner: FakeRunner(),
+                  transport: FakeTransport { _ in throw URLError(.cannotConnectToHost) },
+                  home: FileManager.default.temporaryDirectory.appending(path: "no-t3-\(UUID().uuidString)"))
+}
+
 @Suite("T3 Code launcher")
 struct T3CodeLauncherTests {
     @Test func threadStartArgumentsMatchTheCLI() {
@@ -64,7 +72,7 @@ struct T3CodeLauncherTests {
         #expect(args.suffix(3) == ["--", "/Users/hy/Developer/jev-router", "-"])
         #expect(stdin == "--help me refactor")
         let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: #"{"threadId":"t"}"#) }
-        _ = try await T3CodeLauncher(executable: "/bin/t3", runner: runner).launch(command(prompt: "multi\nline"))
+        _ = try await T3CodeLauncher(executable: "/bin/t3", runner: runner, service: offlineT3Service()).launch(command(prompt: "multi\nline"))
         #expect(runner.calls.get()[0].stdin == "multi\nline")
     }
 
@@ -72,7 +80,7 @@ struct T3CodeLauncherTests {
         let runner = FakeRunner { _ in
             ProcessResult(exitCode: 0, stdout: #"{"threadId":"68d0f5c9","projectId":"p1","link":"https://app.t3.codes/threads/x/68d0f5c9","providerInstanceId":"codex","model":"gpt-6.2-sol"}"#)
         }
-        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner)
+        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner, service: offlineT3Service())
         let result = try await launcher.launch(command())
         #expect(result.hostThreadID == "68d0f5c9")
         #expect(result.focusURL == "https://app.t3.codes/threads/x/68d0f5c9")
@@ -113,7 +121,7 @@ struct T3CodeLauncherTests {
             }
             return ProcessResult(exitCode: 0, stdout: "")
         }
-        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner)
+        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner, service: offlineT3Service())
         let result = try await launcher.launch(command())
         #expect(result.hostThreadID == "t2")
         let args = runner.calls.get().map(\.arguments)
@@ -123,7 +131,7 @@ struct T3CodeLauncherTests {
 
     @Test func otherFailuresSurfaceStderr() async {
         let runner = FakeRunner { _ in ProcessResult(exitCode: 1, stdout: "", stderr: "server not running") }
-        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner)
+        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner, service: offlineT3Service())
         await #expect(throws: LaunchError.failed("t3 thread start failed: server not running")) {
             _ = try await launcher.launch(command())
         }
@@ -141,7 +149,7 @@ struct T3CodeLauncherTests {
         let runner = FakeRunner { call in
             call.arguments.first == "thread" ? ProcessResult(exitCode: 0, stdout: #"{"threadId":"s1"}"#) : ProcessResult(exitCode: 0, stdout: "")
         }
-        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner)
+        let launcher = T3CodeLauncher(executable: "/bin/t3", runner: runner, service: offlineT3Service())
         let result = try await launcher.launch(command(.scratch, path: dir, strategy: .root, baseRef: nil))
         #expect(result.hostThreadID == "s1")
         #expect(FileManager.default.fileExists(atPath: dir))

@@ -275,3 +275,23 @@ struct FormatTests {
         #expect(Format.age(nil, now: now) == nil)
     }
 }
+
+@Suite("T3 runtime mode config")
+struct T3RuntimeModeConfigTests {
+    @Test func defaultIsFullAccessWithWireValuesAndLabels() {
+        #expect(T3RuntimeMode.default == .fullAccess)
+        #expect(JevBarConfig.default.t3RuntimeMode == nil)
+        #expect(T3RuntimeMode.allCases.map(\.rawValue) == ["approval-required", "auto-accept-edits", "auto", "full-access"])
+        #expect(T3RuntimeMode.allCases.map(\.label) == ["Supervised", "Auto-accept edits", "Auto", "Full access"])
+        #expect(T3RuntimeMode.allCases.allSatisfy { !$0.summary.isEmpty })
+    }
+
+    @Test func configFileSetsTheDefaultAndIgnoresUnknownModes() throws {
+        let auto = try JSONDecoder().decode(JevBarConfig.self, from: Data(#"{"t3_runtime_mode":"auto"}"#.utf8))
+        #expect(auto.t3RuntimeMode == .auto)
+        #expect(auto.scratchPath == JevBarConfig.default.scratchPath)
+        let unknown = try JSONDecoder().decode(JevBarConfig.self, from: Data(#"{"t3_runtime_mode":"yolo","scratch_path":"~/S"}"#.utf8))
+        #expect(unknown.t3RuntimeMode == nil)
+        #expect(unknown.scratchPath == "~/S")
+    }
+}

@@ -11,6 +11,8 @@ public struct JevBarConfig: Codable, Sendable, Hashable {
     /// router.yaml `target_key` → host runner id, so `alternatives` can be launched.
     public var targetKeys: [String: String]
     public var statusPollSeconds: Double
+    /// Default T3 Code runtime mode. A choice saved in the settings picker wins over it.
+    public var t3RuntimeMode: T3RuntimeMode?
 
     enum CodingKeys: String, CodingKey {
         case projectRoots = "project_roots"
@@ -19,6 +21,7 @@ public struct JevBarConfig: Codable, Sendable, Hashable {
         case catalogs
         case targetKeys = "target_keys"
         case statusPollSeconds = "status_poll_seconds"
+        case t3RuntimeMode = "t3_runtime_mode"
     }
 
     public init(
@@ -27,7 +30,8 @@ public struct JevBarConfig: Codable, Sendable, Hashable {
         newProjectRoot: String,
         catalogs: [String: HostCatalog],
         targetKeys: [String: String],
-        statusPollSeconds: Double = 30
+        statusPollSeconds: Double = 30,
+        t3RuntimeMode: T3RuntimeMode? = nil
     ) {
         self.projectRoots = projectRoots
         self.scratchPath = scratchPath
@@ -35,6 +39,7 @@ public struct JevBarConfig: Codable, Sendable, Hashable {
         self.catalogs = catalogs
         self.targetKeys = targetKeys
         self.statusPollSeconds = statusPollSeconds
+        self.t3RuntimeMode = t3RuntimeMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -46,6 +51,8 @@ public struct JevBarConfig: Codable, Sendable, Hashable {
         catalogs = d.catalogs.merging(c.lossy([String: HostCatalog].self, .catalogs) ?? [:]) { _, new in new }
         targetKeys = d.targetKeys.merging(c.lossy([String: String].self, .targetKeys) ?? [:]) { _, new in new }
         statusPollSeconds = c.lossy(Double.self, .statusPollSeconds) ?? d.statusPollSeconds
+        // An unknown mode name is ignored, like any other bad field.
+        t3RuntimeMode = c.lossy(T3RuntimeMode.self, .t3RuntimeMode) ?? d.t3RuntimeMode
     }
 
     public func catalog(for host: HostID) -> HostCatalog {

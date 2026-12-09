@@ -13,6 +13,8 @@ public struct NativeLaunchCommand: Sendable, Hashable {
     public var projectTitle: String?
     /// Branch name for a new worktree. `nil` lets the host pick.
     public var branch: String?
+    /// T3 Code only: how much the thread may do without asking. `nil` leaves it to T3.
+    public var runtimeMode: T3RuntimeMode?
 
     public init(
         host: HostID,
@@ -21,7 +23,8 @@ public struct NativeLaunchCommand: Sendable, Hashable {
         binding: HostBinding?,
         idempotencyKey: String,
         projectTitle: String? = nil,
-        branch: String? = nil
+        branch: String? = nil,
+        runtimeMode: T3RuntimeMode? = nil
     ) {
         self.host = host
         self.prompt = prompt
@@ -30,6 +33,7 @@ public struct NativeLaunchCommand: Sendable, Hashable {
         self.idempotencyKey = idempotencyKey
         self.projectTitle = projectTitle
         self.branch = branch
+        self.runtimeMode = runtimeMode
     }
 }
 
@@ -40,12 +44,17 @@ public struct LaunchResult: Sendable, Hashable {
     /// What the host says it is running, falling back to what we asked for.
     public var observedBinding: HostBinding?
     public var projectPath: String?
+    /// Something the user should know about a launch that still worked,
+    /// such as the thread starting in a different runtime mode than asked.
+    public var notice: String?
 
-    public init(hostThreadID: String?, focusURL: String? = nil, observedBinding: HostBinding?, projectPath: String?) {
+    public init(hostThreadID: String?, focusURL: String? = nil, observedBinding: HostBinding?, projectPath: String?,
+                notice: String? = nil) {
         self.hostThreadID = hostThreadID
         self.focusURL = focusURL
         self.observedBinding = observedBinding
         self.projectPath = projectPath
+        self.notice = notice
     }
 }
 
@@ -113,6 +122,9 @@ public struct T3CodeLauncher: HostLauncher {
         return (args, command.prompt)
     }
 
+    /// Linked machines go through T3's MCP tools. Local launches use MCP too, so the
+    /// runtime mode can be set. If the local server can't be reached over MCP, the
+    /// launch falls back to `t3 thread start`, which starts in T3's default mode.
     public func launch(_ command: NativeLaunchCommand) async throws -> LaunchResult {
         guard let t3 = executable else {
             throw LaunchError.hostUnavailable("T3 Code CLI not found. Install it so `t3` is on PATH or in ~/.local/bin.")
@@ -120,18 +132,35 @@ public struct T3CodeLauncher: HostLauncher {
         if command.workspace.environmentID != nil { return try await service.launch(command) }
         guard let path = command.workspace.path else { throw LaunchError.failed("No workspace path to launch in.") }
 
+        var addedProjectID: String?
         switch command.workspace.kind {
         case .scratch, .newProject:
-            try await prepareFolder(path, title: command.projectTitle, t3: t3)
+            addedProjectID = try await prepareFolder(path, title: command.projectTitle, t3: t3)
         case .project:
             break
         }
 
+        do {
+            return try await service.launchLocal(command, path: path, projectID: addedProjectID) {
+                try await addProject(path: path, title: command.projectTitle, t3: t3)
+            }
+        } catch let unreachable as T3ServerUnreachable {
+            t3Log.error("local MCP launch unavailable, using the CLI: \(unreachable.reason, privacy: .public)")
+            var result = try await launchWithCLI(command, path: path, t3: t3)
+            if command.runtimeMode != nil {
+                result.notice = "Started in T3's default mode: T3 server not reachable over MCP."
+            }
+            return result
+        }
+    }
+
+    /// `t3 thread start` for the given folder. It has no runtime mode flag.
+    private func launchWithCLI(_ command: NativeLaunchCommand, path: String, t3: String) async throws -> LaunchResult {
         let (args, stdin) = Self.threadStartArguments(command)
         var result = try await runner.run(t3, args, stdin: stdin, cwd: path)
         if !result.succeeded, Self.looksLikeMissingProject(result) {
             // Picked from disk but never opened in T3: register it, then retry once.
-            _ = try await runner.run(t3, Self.projectAddArguments(path: path, title: command.projectTitle), stdin: nil, cwd: path)
+            _ = try await addProject(path: path, title: command.projectTitle, t3: t3)
             var retry = command
             retry.workspace.projectID = nil
             result = try await runner.run(t3, Self.threadStartArguments(retry).arguments, stdin: stdin, cwd: path)
@@ -179,7 +208,8 @@ public struct T3CodeLauncher: HostLauncher {
     }
 
     /// Creates the folder, gives it a git repo, and registers it with T3.
-    private func prepareFolder(_ path: String, title: String?, t3: String) async throws {
+    /// Returns the new project's id when T3 printed one.
+    private func prepareFolder(_ path: String, title: String?, t3: String) async throws -> String? {
         let fm = FileManager.default
         do {
             try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
@@ -189,16 +219,28 @@ public struct T3CodeLauncher: HostLauncher {
         if !fm.fileExists(atPath: (path as NSString).appendingPathComponent(".git")), let git = ExecutableLocator.find("git") {
             _ = try await runner.run(git, ["init", "-b", "main"], stdin: nil, cwd: path)
         }
-        // Fails harmlessly when the project already exists.
-        _ = try await runner.run(t3, Self.projectAddArguments(path: path, title: title), stdin: nil, cwd: path)
+        return try await addProject(path: path, title: title, t3: t3)
+    }
+
+    /// `t3 project add`. Fails harmlessly when the project already exists; then there is no id to return.
+    private func addProject(path: String, title: String?, t3: String) async throws -> String? {
+        let result = try await runner.run(t3, Self.projectAddArguments(path: path, title: title), stdin: nil, cwd: path)
+        return result.succeeded ? Self.parseProjectAdd(result.stdout) : nil
+    }
+
+    /// `t3 project add` prints `Added project <id> (<title>) at <path>.`, or
+    /// `Unarchived project <id> …` for a folder it had archived.
+    static func parseProjectAdd(_ stdout: String) -> String? {
+        for prefix in ["Added project ", "Unarchived project "] {
+            guard let range = stdout.range(of: prefix) else { continue }
+            let id = stdout[range.upperBound...].prefix { !$0.isWhitespace }
+            if !id.isEmpty { return String(id) }
+        }
+        return nil
     }
 
     static func looksLikeMissingProject(_ result: ProcessResult) -> Bool {
-        let text = (result.stderr + result.stdout).lowercased()
-        guard text.contains("project") else { return false }
-        // Newer t3 builds say "No T3 Code project matches '<path>'".
-        return text.contains("not found") || text.contains("no project") || text.contains("unknown")
-            || text.contains("no t3 code project")
+        T3CodeService.looksLikeMissingProject(result.stderr + result.stdout)
     }
 
     /// Reads `threadId` (or `thread_id` / `id`), `link`, and the model the thread

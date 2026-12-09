@@ -9,15 +9,18 @@ private final class Harness {
     let t3: FakeLauncher
     let omnigent: FakeLauncher
     let opener = RecordingOpener()
-    let prefs = MemoryStore()
+    let prefs: MemoryStore
     let store: AppStore
     let project = ProjectRef(name: "jev-router", path: "/Users/hy/Developer/jev-router", isGitRepo: true)
     var launchedCallbacks = 0
 
     init(
         router: @escaping @Sendable (HTTPRequest) throws -> HTTPResponse = Harness.defaultRouter,
-        t3Result: (@Sendable (NativeLaunchCommand) throws -> LaunchResult)? = nil
+        t3Result: (@Sendable (NativeLaunchCommand) throws -> LaunchResult)? = nil,
+        config: JevBarConfig = .default,
+        preferences: [String: String] = [:]
     ) {
+        prefs = MemoryStore(preferences)
         transport = FakeTransport(handler: router)
         var t3 = FakeLauncher(host: .t3Code)
         if let t3Result { t3.result = t3Result }
@@ -29,6 +32,7 @@ private final class Harness {
             launchers: [.t3Code: t3, .omnigent: omnigent],
             opener: opener,
             preferences: prefs,
+            config: config,
             sleep: { _ in },
             newKey: { counter.mutate { $0 += 1 }; return "launch-\(counter.get())" }
         )
@@ -555,6 +559,62 @@ struct AppStoreTests {
         #expect(receipt["decision_id"] as? String == "ndec_esc")
         #expect(receipt["status"] as? String == "failed")
         #expect(h.store.notice?.contains("Escalation failed") == true)
+    }
+
+    @Test func t3ThreadsStartInFullAccessByDefault() async throws {
+        let h = Harness()
+        #expect(h.store.t3RuntimeMode == .fullAccess)
+        h.store.prompt = "Fix the flaky OAuth refresh race"
+        await h.store.commit()
+        #expect(try #require(h.t3.commands.get().first).runtimeMode == .fullAccess)
+    }
+
+    @Test func savedRuntimeModeWinsOverConfig() async throws {
+        var config = JevBarConfig.default
+        config.t3RuntimeMode = .autoAcceptEdits
+        #expect(Harness(config: config).store.t3RuntimeMode == .autoAcceptEdits)
+
+        let h = Harness(config: config, preferences: ["t3RuntimeMode": "approval-required"])
+        #expect(h.store.t3RuntimeMode == .supervised)
+        h.store.setT3RuntimeMode(.auto)
+        #expect(h.prefs.string("t3RuntimeMode") == "auto")
+        h.store.prompt = "go"
+        await h.store.commit()
+        #expect(try #require(h.t3.commands.get().first).runtimeMode == .auto)
+
+        // An unknown saved value falls back to config.
+        #expect(Harness(config: config, preferences: ["t3RuntimeMode": "yolo"]).store.t3RuntimeMode == .autoAcceptEdits)
+    }
+
+    @Test func omnigentLaunchesCarryNoT3Mode() async {
+        let h = Harness()
+        h.store.setHost(.omnigent)
+        h.store.prompt = "go"
+        await h.store.commit()
+        #expect(h.omnigent.commands.get().first?.runtimeMode == nil)
+    }
+
+    @Test func escalationCarriesTheRuntimeModeAndShowsTheLaunchNotice() async throws {
+        let h = Harness(t3Result: { cmd in
+            LaunchResult(hostThreadID: "t2", observedBinding: cmd.binding, projectPath: cmd.workspace.path,
+                         notice: "Started in T3's default mode: T3 server not reachable over MCP.")
+        }, preferences: ["t3RuntimeMode": "auto"])
+        await h.store.refreshStatus()
+        await h.store.escalate(h.store.status.recentDecisions[0])
+        let launched = try #require(h.t3.commands.get().first)
+        #expect(launched.runtimeMode == .auto)
+        #expect(h.store.notice == "Started in T3's default mode: T3 server not reachable over MCP.")
+    }
+
+    @Test func aLaunchNoticeSurvivesTheDraftReset() async {
+        let h = Harness(t3Result: { cmd in
+            LaunchResult(hostThreadID: "t2", observedBinding: cmd.binding, projectPath: cmd.workspace.path,
+                         notice: "T3 refused Full access, so the thread started in Auto mode.")
+        })
+        h.store.prompt = "go"
+        await h.store.commit()
+        #expect(h.launchedCallbacks == 1)
+        #expect(h.store.notice == "T3 refused Full access, so the thread started in Auto mode.")
     }
 
     @Test func routerURLValidation() {
