@@ -22,6 +22,16 @@ swift run JevBar     # menu bar app; ⌥Space opens the command bar
 
 `swift run` works for development. Use the bundle for daily use so macOS treats JevBar as a menu bar app and remembers its settings under one bundle id.
 
+On a Mac with only the Command Line Tools (no Xcode), the newest SDK may fail on SwiftUI's `@State` because its macro plugin ships with Xcode. Point the build at an older SDK from the same tools, and give `swift test` the Testing plugin path:
+
+```sh
+export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk   # any installed SDK that builds
+swift build && ./scripts/bundle.sh
+swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+```
+
+The bundle is ad-hoc signed, so macOS asks again for Keychain access after each rebuild. Click **Always Allow**.
+
 ## Connect to jev-router
 
 1. Start the router: `uv run jev-router serve` (from the repo root).

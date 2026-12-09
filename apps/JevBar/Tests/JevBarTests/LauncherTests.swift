@@ -99,13 +99,17 @@ struct T3CodeLauncherTests {
         #expect(T3CodeLauncher.parseThreadStart("Started thread abc-123\n").threadID == "abc-123")
     }
 
-    @Test func unknownProjectIsAddedThenRetriedOnce() async throws {
+    @Test(arguments: [
+        "Project not found for path",
+        "No T3 Code project matches '/Users/hy/Developer/jev-router'",
+    ])
+    func unknownProjectIsAddedThenRetriedOnce(missing: String) async throws {
         let attempts = Locked(0)
         let runner = FakeRunner { call in
             if call.arguments.starts(with: ["thread", "start"]) {
                 var n = 0
                 attempts.mutate { $0 += 1; n = $0 }
-                return n == 1 ? ProcessResult(exitCode: 1, stdout: "", stderr: "Project not found for path") : ProcessResult(exitCode: 0, stdout: #"{"threadId":"t2"}"#)
+                return n == 1 ? ProcessResult(exitCode: 1, stdout: "", stderr: missing) : ProcessResult(exitCode: 0, stdout: #"{"threadId":"t2"}"#)
             }
             return ProcessResult(exitCode: 0, stdout: "")
         }

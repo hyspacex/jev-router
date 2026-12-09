@@ -185,7 +185,10 @@ public struct T3CodeLauncher: HostLauncher {
 
     static func looksLikeMissingProject(_ result: ProcessResult) -> Bool {
         let text = (result.stderr + result.stdout).lowercased()
-        return text.contains("project") && (text.contains("not found") || text.contains("no project") || text.contains("unknown"))
+        guard text.contains("project") else { return false }
+        // Newer t3 builds say "No T3 Code project matches '<path>'".
+        return text.contains("not found") || text.contains("no project") || text.contains("unknown")
+            || text.contains("no t3 code project")
     }
 
     /// Reads `threadId` (or `thread_id` / `id`), `link`, and the model the thread
