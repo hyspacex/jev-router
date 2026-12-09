@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// What to start in the host: one fresh native thread.
 public struct NativeLaunchCommand: Sendable, Hashable {
@@ -220,9 +221,8 @@ public struct T3CodeLauncher: HostLauncher {
 
 // MARK: - Omnigent
 
-/// Launches an ordinary UI-visible Omnigent session. Mirrors the Python
-/// `OmnigentAdapter` in src/jev_router/native_adapters.py: REST when a URL is set
-/// (`JEV_ROUTER_OMNIGENT_URL` or `OMNIGENT_URL`), else the `omni` CLI.
+/// Launches an ordinary UI-visible Omnigent session. Uses REST with a configured
+/// or discovered server URL and falls back to the `omni` CLI.
 ///
 /// REST flow: resolve the agent (`GET /v1/agents`) and the connected host
 /// (`GET /v1/hosts`), create the session (`POST /v1/sessions`), then send the prompt
@@ -234,6 +234,7 @@ public struct OmnigentLauncher: HostLauncher {
     let runner: any ProcessRunner
     let transport: any HTTPTransport
     let opener: (any URLOpener)?
+    private let discoveredURL = OSAllocatedUnfairLock<URL?>(initialState: nil)
 
     public static func environmentURL(_ env: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
         (env["JEV_ROUTER_OMNIGENT_URL"] ?? env["OMNIGENT_URL"]).flatMap(URL.init(string:))
@@ -258,7 +259,9 @@ public struct OmnigentLauncher: HostLauncher {
         self.opener = opener
     }
 
-    public func isAvailable() -> Bool { baseURL != nil || executable != nil }
+    private var serverURL: URL? { baseURL ?? discoveredURL.withLock { $0 } }
+
+    public func isAvailable() -> Bool { serverURL != nil || executable != nil }
 
     /// Omnigent's harness names: `codex` → `codex-native`, `claude-code` → `claude-native`.
     public static func harness(_ id: String?) -> String? {
@@ -278,9 +281,38 @@ public struct OmnigentLauncher: HostLauncher {
         guard let binding = command.binding, binding.harnessID ?? binding.providerInstanceID != nil, binding.model != nil else {
             throw LaunchError.failed("Omnigent needs a routed harness and model; JevBar can't fall back to an Omnigent default.")
         }
-        if let baseURL { return try await launchREST(command, binding: binding, base: baseURL) }
+        if let base = await resolveServerURL() { return try await launchREST(command, binding: binding, base: base) }
         if let executable { return try await launchCLI(command, binding: binding, omni: executable) }
         throw LaunchError.hostUnavailable("Omnigent not found. Set JEV_ROUTER_OMNIGENT_URL or put `omni` on PATH.")
+    }
+
+    private func resolveServerURL() async -> URL? {
+        if let serverURL { return serverURL }
+        guard let found = await discoverServer() else { return serverURL }
+        return discoveredURL.withLock { cached in
+            if cached == nil { cached = found }
+            return cached
+        }
+    }
+
+    private func discoverServer() async -> URL? {
+        let local = URL(string: "http://127.0.0.1:6767")!
+        let probe = HTTPRequest(method: "GET", url: local.appending(path: ".well-known/omnigent.json"), timeout: 1)
+        if let response = try? await transport.send(probe), (200..<300).contains(response.status),
+           let manifest = try? JSONDecoder().decode(JSONValue.self, from: response.body),
+           Self.string(manifest, "server_version") != nil {
+            return local
+        }
+
+        guard let executable, let status = try? await runner.run(executable, ["server", "status"]), status.succeeded else {
+            return nil
+        }
+        let output = status.stdout + "\n" + status.stderr
+        guard let marker = output.range(of: "running at "),
+              let address = output[marker.upperBound...].split(whereSeparator: \.isWhitespace).first,
+              let url = URL(string: String(address)),
+              url.scheme == "http" || url.scheme == "https", url.host != nil else { return nil }
+        return url
     }
 
     // MARK: REST
@@ -406,7 +438,7 @@ public struct OmnigentLauncher: HostLauncher {
 
     private func launchCLI(_ command: NativeLaunchCommand, binding: HostBinding, omni: String) async throws -> LaunchResult {
         guard command.workspace.kind == .project, command.workspace.strategy != .worktree else {
-            throw LaunchError.failed("Omnigent worktrees, Scratch and new projects need the REST API (set JEV_ROUTER_OMNIGENT_URL).")
+            throw LaunchError.failed("Omnigent's server wasn't found. Start it with `omni start` or `omni server --background` to use worktrees, Scratch or new projects.")
         }
         let result = try await runner.run(omni, Self.cliArguments(command, binding: binding), stdin: command.prompt, cwd: command.workspace.path)
         guard result.succeeded else { throw LaunchError.failed("omni session create failed: \(result.stderr)") }
@@ -425,7 +457,7 @@ public struct OmnigentLauncher: HostLauncher {
         guard let opener else { return }
         if let focusURL, let url = URL(string: focusURL), url.scheme != nil {
             _ = await opener.open(url)
-        } else if let baseURL, let threadID, let url = URL(string: Self.sessionURL(base: baseURL, id: threadID)) {
+        } else if let base = serverURL, let threadID, let url = URL(string: Self.sessionURL(base: base, id: threadID)) {
             _ = await opener.open(url)
         }
     }

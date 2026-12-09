@@ -76,8 +76,9 @@ Every key in the router's `host_binding.options` becomes one `--option key=value
 
 Omnigent follows the Python `OmnigentAdapter` in `src/jev_router/native_adapters.py`. Omnigent always needs a routed target, so there is no fail-open launch on this host.
 
-- REST, when `JEV_ROUTER_OMNIGENT_URL` (or `OMNIGENT_URL`) is set: find the agent for the harness with `GET /v1/agents` (skipped when the catalog pins `agent_id`), find the one online host with `GET /v1/hosts`, create a project with `POST /v1/projects` for New project, `POST /v1/sessions` with `agent_id`, `model_override`, `reasoning_effort`, `workspace`, `host_id` and `git` (`branch_name`, `base_branch` for worktrees), then send the prompt with `POST /v1/sessions/{id}/events`. Sessions open at `<url>/c/<id>`.
-- CLI otherwise (`JEV_ROUTER_OMNIGENT_BINARY`, else `omni` on `PATH`): `omni session create --agent <codex|claude|agy> --model … --json --message-file - --reasoning-effort … --workspace …` with the prompt on stdin. The CLI path only covers project-folder launches; worktrees, Scratch and New project need REST.
+- JevBar uses `JEV_ROUTER_OMNIGENT_URL` or `OMNIGENT_URL` if set, in that order. Otherwise it checks `http://127.0.0.1:6767` at launch, then tries `omni server status`. It caches the discovered URL for later launches and opens sessions at `<url>/c/<id>` if the server supplies no link.
+- With a server URL, JevBar uses REST to find the configured agent and online host, create the session, and send the first message. New project also creates an Omnigent project, and worktree launches send the branch and base ref.
+- If JevBar finds only the CLI, it runs `omni session create` with the prompt on stdin for project-folder launches. Start a server with `omni start` or `omni server --background` to use worktrees, Scratch or New project.
 
 ## Configuration
 

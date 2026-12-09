@@ -172,6 +172,8 @@ struct OmnigentLauncherTests {
         let agentsBody = json(["data": agents])
         return FakeTransport { request in
             switch (request.method, request.url.path) {
+            case ("GET", "/.well-known/omnigent.json") where request.url.port == 6767:
+                return json(["manifest_version": 1, "server_version": "0.24.0"])
             case ("GET", "/v1/agents"): return agentsBody
             case ("GET", "/v1/hosts"): return json(["hosts": [["host_id": "mac-1", "status": "online"], ["host_id": "old", "status": "offline"]]])
             case ("POST", "/v1/projects"): return json(["id": "proj_9", "name": "todo-app"])
@@ -180,6 +182,57 @@ struct OmnigentLauncherTests {
             default: return json(["error": ["message": "unexpected \(request.url.path)"]], status: 404)
             }
         }
+    }
+
+    @Test func localProbeFindsAndCachesTheServerForLaunchAndFocus() async throws {
+        let transport = Self.omnigentServer()
+        let runner = FakeRunner()
+        let opener = RecordingOpener()
+        let launcher = OmnigentLauncher(baseURL: nil, executable: nil, runner: runner, transport: transport, opener: opener)
+        #expect(!launcher.isAvailable())
+        #expect(transport.requests.get().isEmpty)
+
+        let cmd = command(binding: claude, host: .omnigent)
+        let result = try await launcher.launch(cmd)
+        #expect(launcher.isAvailable())
+        #expect(result.focusURL == "http://127.0.0.1:6767/c/sess_1")
+        await launcher.focus(threadID: result.hostThreadID, focusURL: nil, projectPath: nil)
+        #expect(opener.opened.get().map(\.absoluteString) == ["http://127.0.0.1:6767/c/sess_1"])
+        _ = try await launcher.launch(cmd)
+
+        let probes = transport.requests.get().filter { $0.url.path == "/.well-known/omnigent.json" }
+        #expect(probes.count == 1)
+        #expect(probes.first?.url.absoluteString == "http://127.0.0.1:6767/.well-known/omnigent.json")
+        #expect(probes.first?.timeout == 1)
+        #expect(runner.calls.get().isEmpty)
+    }
+
+    @Test func statusDiscoversAServerOnAnotherPortWhenTheProbeFails() async throws {
+        let server = Self.omnigentServer()
+        let transport = FakeTransport { request in
+            if request.url.port == 6767 { throw URLError(.cannotConnectToHost) }
+            return try server.handler(request)
+        }
+        let runner = FakeRunner { _ in
+            ProcessResult(exitCode: 0, stdout: "Background server: running at http://127.0.0.1:7100 (pid 111, port 7100)\n")
+        }
+        let launcher = OmnigentLauncher(baseURL: nil, executable: "/usr/local/bin/omni", runner: runner, transport: transport)
+        let result = try await launcher.launch(command(binding: claude, host: .omnigent))
+        #expect(result.focusURL == "http://127.0.0.1:7100/c/sess_1")
+        #expect(runner.calls.get().map(\.arguments) == [["server", "status"]])
+        #expect(transport.requests.get().first?.url.port == 6767)
+        #expect(transport.requests.get().dropFirst().allSatisfy { $0.url.port == 7100 })
+    }
+
+    @Test func environmentURLSkipsDiscovery() async throws {
+        let base = OmnigentLauncher.environmentURL(["JEV_ROUTER_OMNIGENT_URL": "http://configured:7100", "OMNIGENT_URL": "http://other:7100"])
+        let transport = Self.omnigentServer()
+        let runner = FakeRunner()
+        let launcher = OmnigentLauncher(baseURL: base, executable: "/usr/local/bin/omni", runner: runner, transport: transport)
+        let result = try await launcher.launch(command(binding: claude, host: .omnigent))
+        #expect(result.focusURL == "http://configured:7100/c/sess_1")
+        #expect(transport.requests.get().allSatisfy { $0.url.host == "configured" })
+        #expect(runner.calls.get().isEmpty)
     }
 
     @Test func restResolvesAgentAndHostThenSendsThePrompt() async throws {
@@ -249,11 +302,19 @@ struct OmnigentLauncherTests {
     }
 
     @Test func cliFallbackSendsPromptOnStdin() async throws {
-        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: #"{"id":"sess_2","message_queued":true,"model":"claude-opus-5-5"}"#) }
+        let runner = FakeRunner { call in
+            if call.arguments == ["server", "status"] {
+                return ProcessResult(exitCode: 0, stdout: "Background server: stopped")
+            }
+            return ProcessResult(exitCode: 0, stdout: #"{"session_id":"sess_2","message_queued":true,"model":"claude-opus-5-5"}"#)
+        }
         let launcher = OmnigentLauncher(baseURL: nil, executable: "/usr/local/bin/omni", runner: runner, transport: FakeTransport { _ in json([:]) })
         let result = try await launcher.launch(command(strategy: .root, binding: claude, host: .omnigent))
         #expect(result.hostThreadID == "sess_2")
-        let call = runner.calls.get()[0]
+        let calls = runner.calls.get()
+        #expect(calls.count == 2)
+        #expect(calls.first?.arguments == ["server", "status"])
+        let call = try #require(calls.last)
         #expect(call.arguments == [
             "session", "create", "--agent", "claude", "--model", "claude-opus-5-5",
             "--json", "--message-file", "-", "--reasoning-effort", "high",
@@ -262,12 +323,31 @@ struct OmnigentLauncherTests {
         #expect(call.stdin == "Fix the flaky OAuth refresh race")
     }
 
-    @Test func cliRefusesWorktreesAndUnqueuedPrompts() async {
+    @Test func missingServerExplainsHowToStartItForWorktreesScratchAndNewProjects() async {
+        let runner = FakeRunner { _ in ProcessResult(exitCode: 1, stdout: "Background server: stopped") }
+        let transport = FakeTransport { _ in json([:], status: 404) }
+        let launcher = OmnigentLauncher(baseURL: nil, executable: "/usr/local/bin/omni", runner: runner, transport: transport)
+        let commands = [
+            command(binding: claude, host: .omnigent),
+            command(.scratch, strategy: .root, binding: claude, host: .omnigent),
+            command(.newProject, strategy: .root, binding: claude, host: .omnigent),
+        ]
+        for cmd in commands {
+            await #expect(throws: LaunchError.failed("Omnigent's server wasn't found. Start it with `omni start` or `omni server --background` to use worktrees, Scratch or new projects.")) {
+                _ = try await launcher.launch(cmd)
+            }
+        }
+        #expect(runner.calls.get().map(\.arguments) == Array(repeating: ["server", "status"], count: 3))
+        #expect(transport.requests.get().count == 3)
+    }
+
+    @Test func cliRefusesUnqueuedPrompts() async {
         let launcher = OmnigentLauncher(baseURL: nil, executable: "/usr/local/bin/omni",
                                         runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: #"{"id":"s","message_queued":false}"#) },
                                         transport: FakeTransport { _ in json([:]) })
-        await #expect(throws: LaunchError.self) { _ = try await launcher.launch(command(binding: claude, host: .omnigent)) }
-        await #expect(throws: LaunchError.self) { _ = try await launcher.launch(command(strategy: .root, binding: claude, host: .omnigent)) }
+        await #expect(throws: LaunchError.failed("Omnigent created session s but did not queue the prompt.")) {
+            _ = try await launcher.launch(command(strategy: .root, binding: claude, host: .omnigent))
+        }
     }
 
     @Test func harnessNamesMatchTheRouter() {
