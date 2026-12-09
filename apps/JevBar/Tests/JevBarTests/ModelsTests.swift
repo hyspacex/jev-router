@@ -150,7 +150,7 @@ struct ModelsTests {
     @Test func statusDecodesAndSurvivesSurprises() throws {
         let body = """
         {
-          "quota_snapshot": [{"id": "codex", "pct_used": 38.4, "pace": "on_pace", "resets_in_sec": 7800.0}, {"pct_used": 3}],
+          "quota_snapshot": [{"id": "codex", "pct_used": 38.4, "pace": "on_pace", "resets_in_sec": 7800.0, "enabled": true, "status": "fresh"}, {"pct_used": 3}],
           "recent_decisions": [
             {"decision_id": "a", "created_at": 1765000000.5, "title": "Fix OAuth race", "host": "t3_code",
              "host_thread_id": "t1", "requested_target": {"target_key": "codex_sol", "harness": "codex", "model": "gpt-6.2-sol", "effort": "high"},
@@ -164,6 +164,8 @@ struct ModelsTests {
         let s = try JSONDecoder().decode(StatusResponse.self, from: Data(body.utf8))
         #expect(s.quotaSnapshot.map(\.id) == ["codex"])
         #expect(s.quotaSnapshot[0].resetsInSec == 7800)
+        #expect(s.quotaSnapshot[0].enabled == true)
+        #expect(s.quotaSnapshot[0].status == "fresh")
         #expect(s.recentDecisions.map(\.decisionID) == ["a", "b"])
         let a = s.recentDecisions[0]
         #expect(a.targetKey == "codex_sol")
@@ -220,6 +222,28 @@ struct FormatTests {
         ]
         #expect(Format.menuBarQuota(entries) == "38 · – · 84")
         #expect(Format.menuBarQuota([]) == "–")
+    }
+
+    @Test func disabledQuotaShowsTheSetupHint() throws {
+        let data = Data(#"{"id":"codex","enabled":false,"status":"unknown"}"#.utf8)
+        let disabled = try JSONDecoder().decode(QuotaEntry.self, from: data)
+        #expect(disabled.enabled == false)
+        #expect(Format.quotaStatus(disabled) == "Quota off")
+        #expect(Format.quotaSetupHint([disabled]) == "Quota off. Turn on codexbar in the router config.")
+        #expect(Format.quotaSetupHint([disabled, QuotaEntry(id: "antigravity", enabled: true)]) == nil)
+        #expect(Format.quotaSetupHint([]) == nil)
+    }
+
+    @Test func unavailableQuotaShowsItsStatusAndKeepsOldUsageOutOfTheBadge() {
+        let unknown = QuotaEntry(id: "codex", enabled: true, status: "unknown")
+        let stale = QuotaEntry(id: "antigravity", pctUsed: 62, enabled: true, status: "stale")
+        let error = QuotaEntry(id: "claudeAgent", enabled: true, status: "error")
+        let fresh = QuotaEntry(id: "codex", pctUsed: 0, enabled: true, status: "fresh")
+        #expect(Format.quotaStatus(unknown) == "Quota unknown")
+        #expect(Format.quotaStatus(stale) == "Quota data is stale")
+        #expect(Format.quotaStatus(error) == "Couldn’t read quota")
+        #expect(Format.quotaStatus(fresh) == nil)
+        #expect(Format.menuBarQuota([fresh, stale, error]) == "0 · – · –")
     }
 
     @Test func ago() {

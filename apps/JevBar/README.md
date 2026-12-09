@@ -30,6 +30,8 @@ swift run JevBar     # menu bar app; ⌥Space opens the command bar
 
 The pill in the popover header says **Router online**, **Token needed** (401/403) or **Router offline**.
 
+The Command Bar preview and menu bar popover show a setup hint when subscription quota is off. To turn it on locally, set `codexbar.enabled: true` in a copy of `router.yaml` and start the router with `JEV_ROUTER_CONFIG` pointing to that copy. The views label unknown, stale, and failed reads in place of the usage bar.
+
 ## Using the command bar
 
 | Key | Action |

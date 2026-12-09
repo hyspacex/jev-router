@@ -36,9 +36,7 @@ struct MenuBarView: View {
                 if store.quota.isEmpty {
                     emptyLine("No quota data yet")
                 } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Format.orderedQuota(store.quota)) { QuotaRow(entry: $0, compact: true) }
-                    }
+                    QuotaRows(entries: store.quota, compact: true)
                 }
             }
             if let proposal = store.status.pendingProposals.first {

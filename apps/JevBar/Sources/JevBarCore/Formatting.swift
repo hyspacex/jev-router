@@ -37,9 +37,28 @@ public enum Format {
         }.map(\.element)
     }
 
+    public static func quotaSetupHint(_ entries: [QuotaEntry]) -> String? {
+        guard !entries.isEmpty, entries.allSatisfy({ $0.enabled == false }) else { return nil }
+        return "Quota off. Turn on codexbar in the router config."
+    }
+
+    /// A status to show in place of the usage bar. Older responses can omit `status`.
+    public static func quotaStatus(_ entry: QuotaEntry) -> String? {
+        if entry.enabled == false { return "Quota off" }
+        switch entry.status {
+        case "stale": return "Quota data is stale"
+        case "error": return "Couldn’t read quota"
+        case nil, "fresh": return entry.pctUsed == nil ? "Quota unknown" : nil
+        default: return "Quota unknown"
+        }
+    }
+
     /// Menu bar text: `38 · 14 · 84` (percent of each window used).
     public static func menuBarQuota(_ entries: [QuotaEntry]) -> String {
-        let parts = orderedQuota(entries).prefix(3).map { e in e.pctUsed.map { String(Int($0.rounded())) } ?? "–" }
+        let parts = orderedQuota(entries).prefix(3).map { entry in
+            guard quotaStatus(entry) == nil, let used = entry.pctUsed else { return "–" }
+            return String(Int(used.rounded()))
+        }
         return parts.isEmpty ? "–" : parts.joined(separator: " · ")
     }
 }

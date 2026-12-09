@@ -473,6 +473,8 @@ public struct QuotaEntry: Codable, Sendable, Hashable, Identifiable {
     public var pace: String?
     public var resetsInSec: Int?
     public var picked: Bool?
+    public var enabled: Bool?
+    public var status: String?
 
     public init(
         id: String,
@@ -480,7 +482,9 @@ public struct QuotaEntry: Codable, Sendable, Hashable, Identifiable {
         pctUsed: Double? = nil,
         pace: String? = nil,
         resetsInSec: Int? = nil,
-        picked: Bool? = nil
+        picked: Bool? = nil,
+        enabled: Bool? = nil,
+        status: String? = nil
     ) {
         self.id = id
         self.label = label
@@ -488,6 +492,8 @@ public struct QuotaEntry: Codable, Sendable, Hashable, Identifiable {
         self.pace = pace
         self.resetsInSec = resetsInSec
         self.picked = picked
+        self.enabled = enabled
+        self.status = status
     }
 
     enum CodingKeys: String, CodingKey {
@@ -497,6 +503,8 @@ public struct QuotaEntry: Codable, Sendable, Hashable, Identifiable {
         case pace
         case resetsInSec = "resets_in_sec"
         case picked
+        case enabled
+        case status
     }
 
     public init(from decoder: Decoder) throws {
@@ -507,6 +515,8 @@ public struct QuotaEntry: Codable, Sendable, Hashable, Identifiable {
         pace = c.lossy(String.self, .pace)
         resetsInSec = c.lossy(Double.self, .resetsInSec).map { Int($0) }
         picked = c.lossy(Bool.self, .picked)
+        enabled = c.lossy(Bool.self, .enabled)
+        status = c.lossy(String.self, .status)
     }
 
     public var paceLevel: PaceLevel { PaceLevel(pace) }

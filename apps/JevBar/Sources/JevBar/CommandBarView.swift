@@ -235,10 +235,7 @@ struct GlassBoxPreview: View {
                 decision(response)
             }
             if !store.quota.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(Format.orderedQuota(store.quota)) { QuotaRow(entry: $0) }
-                }
-                .padding(.top, 2)
+                QuotaRows(entries: store.quota).padding(.top, 2)
             }
         }
         .padding(.horizontal, 18)

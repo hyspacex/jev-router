@@ -47,12 +47,27 @@ enum Palette {
     }
 }
 
-/// One CodexBar-style pace strip: label, bar, percent, pace and reset.
+struct QuotaRows: View {
+    let entries: [QuotaEntry]
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 8 : 7) {
+            if let hint = Format.quotaSetupHint(entries) {
+                Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
+            } else {
+                ForEach(Format.orderedQuota(entries)) { QuotaRow(entry: $0, compact: compact) }
+            }
+        }
+    }
+}
+
 struct QuotaRow: View {
     let entry: QuotaEntry
     var compact = false
 
     var body: some View {
+        let status = Format.quotaStatus(entry)
         HStack(spacing: 10) {
             HStack(spacing: 5) {
                 Circle()
@@ -65,21 +80,28 @@ struct QuotaRow: View {
             }
             .frame(width: compact ? 96 : 112, alignment: .leading)
 
-            QuotaBar(fraction: (entry.pctUsed ?? 0) / 100, color: Palette.pace(entry), known: entry.pctUsed != nil)
-                .frame(height: 5)
+            if let status {
+                Text(status)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let used = entry.pctUsed {
+                QuotaBar(fraction: used / 100, color: Palette.pace(entry))
+                    .frame(height: 5)
 
-            Text(entry.pctUsed.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .frame(width: 36, alignment: .trailing)
+                Text("\(Int(used.rounded()))%")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .frame(width: 36, alignment: .trailing)
 
-            Text(detail)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(width: compact ? 100 : 150, alignment: .leading)
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: compact ? 100 : 150, alignment: .leading)
+            }
         }
         .accessibilityElement(children: .combine)
-        .help("\(entry.displayLabel): \(entry.paceLevel.label)" + (Format.duration(entry.resetsInSec).map { ", resets in \($0)" } ?? ""))
+        .help("\(entry.displayLabel) · \(status ?? detail)")
     }
 
     private var detail: String {
@@ -92,17 +114,14 @@ struct QuotaRow: View {
 struct QuotaBar: View {
     let fraction: Double
     let color: Color
-    var known = true
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.08))
-                if known {
-                    Capsule()
-                        .fill(color.gradient)
-                        .frame(width: max(4, geo.size.width * min(1, max(0, fraction))))
-                }
+                Capsule()
+                    .fill(color.gradient)
+                    .frame(width: max(4, geo.size.width * min(1, max(0, fraction))))
             }
         }
         .animation(.easeOut(duration: 0.25), value: fraction)
