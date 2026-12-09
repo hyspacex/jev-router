@@ -156,6 +156,8 @@ class T3CodeAdapter:
         return self.project_reader() if self.project_reader else list(self.projects)
 
     def create_project(self, spec: Workspace) -> ProjectRef:
+        if spec.environment_id is not None:
+            raise AdapterError("Linked T3 projects require the T3 MCP API")
         path = spec.path
         if spec.kind == "scratch" and path is None:
             path = tempfile.mkdtemp(prefix="jev-t3-")
@@ -174,6 +176,8 @@ class T3CodeAdapter:
         return project
 
     def launch_thread(self, req: NativeLaunchCommand) -> LaunchReceipt:
+        if req.workspace.environment_id is not None:
+            raise AdapterError("Linked T3 launches require the T3 MCP API")
         if req.idempotency_key and req.idempotency_key in self._launched:
             return self._launched[req.idempotency_key]
         workspace, binding = req.workspace, req.binding

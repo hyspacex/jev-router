@@ -85,6 +85,19 @@ def test_t3_project_signals_and_host_callbacks(tmp_path):
     assert adapter.escalate_thread("a", t3_binding(), "Continue")[2] == "Continue"
 
 
+def test_t3_cli_adapter_never_uses_a_linked_workspace_locally(tmp_path):
+    runner = Runner()
+    adapter = T3CodeAdapter(runner=runner)
+    path = tmp_path / "remote-repo"
+    workspace = Workspace(kind="new_project", path=str(path), environment_id="air")
+    with pytest.raises(AdapterError, match="MCP"):
+        adapter.create_project(workspace)
+    with pytest.raises(AdapterError, match="MCP"):
+        adapter.launch_thread(NativeLaunchCommand(binding=t3_binding(), workspace=workspace, prompt="Hello"))
+    assert not path.exists()
+    assert not runner.calls
+
+
 def test_t3_catalog_translates_host_capabilities():
     adapter = T3CodeAdapter(catalog_reader=lambda: {"providers": [{
         "providerInstanceId": "codex", "driverKind": "codex",

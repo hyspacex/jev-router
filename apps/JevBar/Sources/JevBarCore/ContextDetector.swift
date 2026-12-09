@@ -5,14 +5,21 @@ public struct ProjectRef: Sendable, Hashable, Identifiable, Codable {
     public var path: String
     public var isGitRepo: Bool
     public var lastActivity: Date?
+    public var projectID: String?
+    public var environmentID: String?
 
-    public var id: String { path }
+    public var id: String { environmentID.map { "\($0):\(projectID ?? path)" } ?? path }
 
-    public init(name: String, path: String, isGitRepo: Bool, lastActivity: Date? = nil) {
+    public init(
+        name: String, path: String, isGitRepo: Bool, lastActivity: Date? = nil,
+        projectID: String? = nil, environmentID: String? = nil
+    ) {
         self.name = name
         self.path = path
         self.isGitRepo = isGitRepo
         self.lastActivity = lastActivity
+        self.projectID = projectID
+        self.environmentID = environmentID
     }
 
     public init(path: String) {

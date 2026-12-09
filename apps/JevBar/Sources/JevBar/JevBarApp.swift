@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let preferences = UserDefaultsStore()
         let opener = WorkspaceOpener()
         let runner = SystemProcessRunner()
+        let t3 = T3CodeService()
         let client = RouterClient(
             baseURL: AppStore.savedRouterURL(preferences)
                 ?? ProcessInfo.processInfo.environment["JEV_ROUTER_URL"].flatMap(URL.init(string:))
@@ -34,13 +35,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store = AppStore(deps: AppDependencies(
             client: client,
             launchers: [
-                .t3Code: T3CodeLauncher(runner: runner, opener: opener),
+                .t3Code: T3CodeLauncher(runner: runner, opener: opener, service: t3),
                 .omnigent: OmnigentLauncher(runner: runner, opener: opener),
             ],
             opener: opener,
             preferences: preferences,
             config: JevBarConfig.load(),
-            runner: runner
+            runner: runner,
+            loadT3Projects: t3.inventory
         ))
         panel = CommandPanelController(store: store)
         super.init()
@@ -51,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         hotKey = GlobalHotKey { [weak self] in self?.panel.toggle() }
         store.startPolling()
-        store.loadProjects()
+        Task { await store.loadProjects() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

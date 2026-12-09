@@ -329,6 +329,51 @@ struct AppStoreTests {
         #expect(h.store.feedbackSent["old"] == .tooWeak)
     }
 
+    @Test func linkedProjectSetsMachineAndEscalatesOnTheSameMachine() async throws {
+        let h = Harness()
+        let air = T3Machine(environmentId: "air", label: "MacBook Air", status: "reachable", access: "full-access")
+        var remote = h.project
+        remote.projectID = "mcp:remote"
+        remote.environmentID = "air"
+        let project = remote
+        var deps = h.store.deps
+        deps.config.projectRoots = []
+        let local = ProjectRef(name: h.project.name, path: h.project.path, isGitRepo: true, projectID: "local")
+        deps.loadT3Projects = { T3Inventory(machines: [.local, air], projects: [local, project]) }
+        let store = AppStore(deps: deps)
+        await store.loadProjects()
+        #expect(store.workspace == .project(local))
+        store.selectT3Machine("air")
+        #expect(store.workspace == .project(project))
+        store.selectT3Machine(nil)
+        #expect(store.workspace == .project(local))
+        store.selectWorkspace(.project(project))
+        #expect(store.t3EnvironmentID == "air")
+        #expect(AppStore(deps: deps).t3EnvironmentID == "air")
+        store.prompt = "Run on the Air"
+        await store.commit()
+
+        let command = try #require(h.t3.commands.get().first)
+        #expect(command.workspace.projectID == "mcp:remote")
+        #expect(command.workspace.environmentID == "air")
+        #expect(command.workspace.baseRef == nil)
+        #expect((deps.runner as? FakeRunner)?.calls.get().isEmpty == true)
+        let request = try #require(h.bodies("launch").first { $0["mode"] as? String == "commit" })
+        #expect((request["workspace"] as? [String: String])?["environment_id"] == "air")
+
+        store.selectT3Machine(nil)
+        let decision = RecentDecision(decisionID: "ndec_019b2e", host: "t3_code", hostThreadID: "thread-1",
+                                      focusURL: "https://air.example/thread-1")
+        await store.focus(decision)
+        #expect(h.t3.focusedPaths.get().last == .some(nil))
+        await store.escalate(decision)
+        let escalation = try #require(h.t3.commands.get().last)
+        #expect(escalation.workspace.environmentID == "air")
+        #expect(escalation.workspace.projectID == "mcp:remote")
+        #expect(escalation.workspace.strategy == .root)
+        #expect(h.t3.focusedPaths.get().last == .some(nil))
+    }
+
     @Test func escalationUsesRememberedWorkspaceWhenStatusOmitsPath() async throws {
         let h = Harness()
         h.store.prompt = "Initial task"

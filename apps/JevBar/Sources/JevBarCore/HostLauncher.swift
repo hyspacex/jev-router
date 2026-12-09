@@ -70,17 +70,24 @@ public protocol HostLauncher: Sendable {
 
 // MARK: - T3 Code
 
-/// Launches native T3 Code threads through the `t3` CLI (Stage A in §5.1: no T3 changes needed).
+/// Launches through the local T3 CLI or through the local server's linked environments.
 public struct T3CodeLauncher: HostLauncher {
     public let host = HostID.t3Code
     public var executable: String?
     let runner: any ProcessRunner
     let opener: (any URLOpener)?
+    let service: T3CodeService
 
-    public init(executable: String? = ExecutableLocator.find("t3"), runner: any ProcessRunner = SystemProcessRunner(), opener: (any URLOpener)? = nil) {
+    public init(
+        executable: String? = ExecutableLocator.find("t3"),
+        runner: any ProcessRunner = SystemProcessRunner(),
+        opener: (any URLOpener)? = nil,
+        service: T3CodeService? = nil
+    ) {
         self.executable = executable
         self.runner = runner
         self.opener = opener
+        self.service = service ?? T3CodeService(executable: executable)
     }
 
     public func isAvailable() -> Bool { executable != nil }
@@ -102,7 +109,7 @@ public struct T3CodeLauncher: HostLauncher {
             args += ["--worktree", command.workspace.baseRef ?? "HEAD"]
             if let branch = command.branch, !branch.isEmpty { args += ["--branch", branch] }
         }
-        args += ["--generate-title", "--json", "--", command.workspace.path ?? ".", "-"]
+        args += ["--generate-title", "--json", "--", command.workspace.projectID ?? command.workspace.path ?? ".", "-"]
         return (args, command.prompt)
     }
 
@@ -110,6 +117,7 @@ public struct T3CodeLauncher: HostLauncher {
         guard let t3 = executable else {
             throw LaunchError.hostUnavailable("T3 Code CLI not found. Install it so `t3` is on PATH or in ~/.local/bin.")
         }
+        if command.workspace.environmentID != nil { return try await service.launch(command) }
         guard let path = command.workspace.path else { throw LaunchError.failed("No workspace path to launch in.") }
 
         switch command.workspace.kind {
@@ -124,7 +132,9 @@ public struct T3CodeLauncher: HostLauncher {
         if !result.succeeded, Self.looksLikeMissingProject(result) {
             // Picked from disk but never opened in T3: register it, then retry once.
             _ = try await runner.run(t3, Self.projectAddArguments(path: path, title: command.projectTitle), stdin: nil, cwd: path)
-            result = try await runner.run(t3, args, stdin: stdin, cwd: path)
+            var retry = command
+            retry.workspace.projectID = nil
+            result = try await runner.run(t3, Self.threadStartArguments(retry).arguments, stdin: stdin, cwd: path)
         }
         guard result.succeeded else {
             let message = result.stderr.isEmpty ? result.stdout : result.stderr

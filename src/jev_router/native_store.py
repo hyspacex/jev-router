@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from . import scrub
-from .pins import Store
+from .pins import Store, migrate
 from .semantic import digest
 
 SCHEMA = """
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS native_decisions (
     protected INTEGER NOT NULL DEFAULT 0,
     workspace_key TEXT,
     workspace_hint TEXT,
+    workspace_target TEXT,
     title TEXT,
     prompt_preview TEXT,
     focus_handle TEXT,
@@ -93,7 +94,7 @@ CREATE INDEX IF NOT EXISTS native_proposals_recent ON eval_proposals (created_at
 
 JSON_COLUMNS = (
     "requested_target", "observed_target", "answers_json", "features_json",
-    "pressures_json", "catalog_json", "response_json", "detail_json", "evidence_json",
+    "pressures_json", "catalog_json", "response_json", "detail_json", "evidence_json", "workspace_target",
 )
 _SENSITIVE = re.compile(
     r"api.?key|secret|access.?token|refresh.?token|oauth|credential|authorization|"
@@ -147,6 +148,7 @@ class NativeStore:
         self.log_state = log_state and store.log_state
         with store.lock:
             store.conn.executescript(SCHEMA)
+            migrate(store.conn, {"native_decisions": [("workspace_target", "TEXT")]})
 
     def text(self, value: Any, limit: int | None = None) -> str | None:
         if not self.log_state:
@@ -317,7 +319,7 @@ class NativeStore:
             return self._many(
                 """SELECT decision_id, parent_decision_id, created_at, title, host, stakes,
                           host_thread_id, focus_handle, requested_target, observed_target,
-                          overridden, launch_status
+                          overridden, launch_status, workspace_target
                    FROM native_decisions ORDER BY created_at DESC LIMIT ?""",
                 limit,
             )

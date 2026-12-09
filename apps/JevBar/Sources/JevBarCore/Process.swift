@@ -80,7 +80,7 @@ public struct SystemProcessRunner: ProcessRunner {
 public enum ExecutableLocator {
     static let extraDirectories: [String] = {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.bun/bin", "\(home)/.npm-global/bin"]
+        return ["\(home)/.local/bin", "\(home)/.t3/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.bun/bin", "\(home)/.npm-global/bin"]
     }()
 
     static func searchPath(_ path: String?) -> [String] {

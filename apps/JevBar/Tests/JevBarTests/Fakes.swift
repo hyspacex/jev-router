@@ -71,6 +71,7 @@ struct FakeLauncher: HostLauncher {
     let host: HostID
     let commands = Locked<[NativeLaunchCommand]>([])
     let focused = Locked<[String?]>([])
+    let focusedPaths = Locked<[String?]>([])
     var result: @Sendable (NativeLaunchCommand) throws -> LaunchResult = { cmd in
         LaunchResult(hostThreadID: "thread-1", focusURL: "https://t3.example/thread-1", observedBinding: cmd.binding, projectPath: cmd.workspace.path)
     }
@@ -84,6 +85,7 @@ struct FakeLauncher: HostLauncher {
 
     func focus(threadID: String?, focusURL: String?, projectPath: String?) async {
         focused.mutate { $0.append(threadID) }
+        focusedPaths.mutate { $0.append(projectPath) }
     }
 }
 

@@ -111,6 +111,9 @@ struct MenuBarView: View {
                 ForEach(store.status.recentDecisions.prefix(6)) { decision in
                     RecentRow(
                         decision: decision,
+                        machine: decision.workspaceTarget?.environmentID.map { environment in
+                            store.t3Machines.first { $0.id == environment }?.label ?? "Linked machine"
+                        },
                         verdict: store.feedbackSent[decision.decisionID],
                         onFocus: { Task { await store.focus(decision) } },
                         onFeedback: { verdict in Task { await store.sendFeedback(decision.decisionID, verdict) } },
@@ -240,6 +243,7 @@ private struct HealthPill: View {
 
 private struct RecentRow: View {
     let decision: RecentDecision
+    let machine: String?
     let verdict: Verdict?
     let onFocus: () -> Void
     let onFeedback: (Verdict) -> Void
@@ -294,6 +298,7 @@ private struct RecentRow: View {
     private var subtitle: String {
         var parts: [String] = []
         if let h = decision.hostID?.label { parts.append(h) }
+        if let machine { parts.append(machine) }
         let target = [HarnessName.display(decision.harness), decision.model, decision.effort].compactMap { $0 }.joined(separator: " · ")
         if !target.isEmpty { parts.append(target) }
         if let ago = Format.ago(decision.createdAt) { parts.append(ago) }

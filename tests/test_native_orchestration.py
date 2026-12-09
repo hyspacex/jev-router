@@ -315,6 +315,24 @@ async def test_escalation_persists_lineage_without_stealing_parent_thread(harnes
     assert response.status_code == 409 and response.json()["error"]["type"] == "no_stronger_target"
 
 
+async def test_linked_workspace_survives_receipt_and_escalation(harness):
+    router, _, client = harness
+    path = "/Users/developer/workspace/router"
+    local = await post(client, "launch", request(router, idempotency_key="local", workspace={"path": path}))
+    target = {"kind": "project", "project_id": "mcp:project", "environment_id": "air"}
+    remote = await launched(harness, workspace={**target, "path": path})
+    local_row = router.native.store.decision(local["decision_id"])
+    remote_row = router.native.store.decision(remote["decision_id"])
+    assert local_row["workspace_key"] != remote_row["workspace_key"]
+    status = (await client.get("/router/native/status")).json()
+    receipt = next(row for row in status["recent_decisions"] if row["decision_id"] == remote["decision_id"])
+    assert receipt["workspace_target"] == target
+    escalated = await post(client, "escalate", {
+        "decision_id": remote["decision_id"], "host_catalog": host_catalog(router.native.cfg),
+    })
+    assert router.native.store.decision(escalated["escalation_decision_id"])["workspace_target"] == target
+
+
 @pytest.mark.parametrize("hot,stakes,difficulty,expected", [
     ("antigravity", "quick", 0.3, "codex_sol"),
     ("codex", "normal", 1.5, "antigravity_neon"),

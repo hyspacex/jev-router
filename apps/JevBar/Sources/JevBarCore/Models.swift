@@ -79,6 +79,7 @@ public enum ReceiptStatus: String, Codable, Sendable {
 public struct Workspace: Codable, Sendable, Hashable {
     public var kind: WorkspaceKind
     public var projectID: String?
+    public var environmentID: String?
     public var path: String?
     public var strategy: WorkspaceStrategy?
     public var baseRef: String?
@@ -86,12 +87,14 @@ public struct Workspace: Codable, Sendable, Hashable {
     public init(
         kind: WorkspaceKind,
         projectID: String? = nil,
+        environmentID: String? = nil,
         path: String? = nil,
         strategy: WorkspaceStrategy? = nil,
         baseRef: String? = nil
     ) {
         self.kind = kind
         self.projectID = projectID
+        self.environmentID = environmentID
         self.path = path
         self.strategy = strategy
         self.baseRef = baseRef
@@ -100,6 +103,7 @@ public struct Workspace: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey {
         case kind
         case projectID = "project_id"
+        case environmentID = "environment_id"
         case path
         case strategy
         case baseRef = "base_ref"
@@ -750,6 +754,7 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
     public var overridden: Bool?
     public var focusURL: String?
     public var workspacePath: String?
+    public var workspaceTarget: Workspace?
 
     public var id: String { decisionID }
 
@@ -769,7 +774,8 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         feedback: String? = nil,
         overridden: Bool? = nil,
         focusURL: String? = nil,
-        workspacePath: String? = nil
+        workspacePath: String? = nil,
+        workspaceTarget: Workspace? = nil
     ) {
         self.decisionID = decisionID
         self.createdAt = createdAt
@@ -787,6 +793,7 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         self.overridden = overridden
         self.focusURL = focusURL
         self.workspacePath = workspacePath
+        self.workspaceTarget = workspaceTarget
     }
 
     enum CodingKeys: String, CodingKey {
@@ -808,6 +815,7 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         case focusURL = "focus_url"
         case deepLink = "deep_link"
         case workspacePath = "workspace_path"
+        case workspaceTarget = "workspace_target"
         case workspaceHint = "workspace_hint"
         case requestedTarget = "requested_target"
     }
@@ -840,6 +848,7 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         overridden = c.lossy(Bool.self, .overridden) ?? c.lossy(Int.self, .overridden).map { $0 != 0 }
         focusURL = c.lossy(String.self, .focusURL) ?? c.lossy(String.self, .deepLink)
         workspacePath = c.lossy(String.self, .workspacePath) ?? c.lossy(String.self, .workspaceHint)
+        workspaceTarget = c.lossy(Workspace.self, .workspaceTarget)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -860,6 +869,7 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         try c.encodeIfPresent(overridden, forKey: .overridden)
         try c.encodeIfPresent(focusURL, forKey: .focusURL)
         try c.encodeIfPresent(workspacePath, forKey: .workspacePath)
+        try c.encodeIfPresent(workspaceTarget, forKey: .workspaceTarget)
     }
 
     public var displayTitle: String {

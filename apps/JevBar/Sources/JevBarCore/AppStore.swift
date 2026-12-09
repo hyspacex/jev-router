@@ -4,12 +4,14 @@ import Observation
 /// Where the next thread runs.
 public enum WorkspaceChoice: Sendable, Hashable {
     case project(ProjectRef)
+    case chooseProject
     case scratch
     case newProject(name: String)
 
     public var label: String {
         switch self {
         case .project(let p): return p.name
+        case .chooseProject: return "Choose project"
         case .scratch: return "Scratch"
         case .newProject(let name): return name.isEmpty ? "New project…" : name
         }
@@ -56,6 +58,7 @@ public struct AppDependencies {
     public var preferences: any KeyValueStore
     public var config: JevBarConfig
     public var runner: any ProcessRunner
+    public var loadT3Projects: @Sendable () async -> T3Inventory
     /// Debounce sleep; tests pass one that returns at once.
     public var sleep: @Sendable (Duration) async throws -> Void
     public var newKey: @Sendable () -> String
@@ -67,6 +70,7 @@ public struct AppDependencies {
         preferences: any KeyValueStore,
         config: JevBarConfig = .default,
         runner: any ProcessRunner = SystemProcessRunner(),
+        loadT3Projects: @escaping @Sendable () async -> T3Inventory = { T3Inventory(machines: [], projects: []) },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         newKey: @escaping @Sendable () -> String = { "launch-\(UUID().uuidString.lowercased())" }
     ) {
@@ -76,6 +80,7 @@ public struct AppDependencies {
         self.preferences = preferences
         self.config = config
         self.runner = runner
+        self.loadT3Projects = loadT3Projects
         self.sleep = sleep
         self.newKey = newKey
     }
@@ -97,7 +102,10 @@ public final class AppStore {
     public var useWorktree: Bool = true {
         didSet { if useWorktree != oldValue { resetDraftKey() } }
     }
-    public private(set) var projects: [ProjectRef] = []
+    public private(set) var t3Machines: [T3Machine] = [.local]
+    public private(set) var t3EnvironmentID: String?
+    private var diskProjects: [ProjectRef] = []
+    private var t3Projects: [ProjectRef] = []
     public private(set) var preview: PreviewState = .idle
     public var isPreviewOpen: Bool = false
     public private(set) var override: OverrideChoice?
@@ -121,20 +129,33 @@ public final class AppStore {
     private var previewTask: Task<Void, Never>?
     private var previewGeneration = 0
     private var pollTask: Task<Void, Never>?
+    private var projectRefresh = 0
+    private var selectedWorkspace = false
 
     public init(deps: AppDependencies) {
         self.deps = deps
         self.draftKey = deps.newKey()
         if let raw = deps.preferences.string(Keys.lastHost), let h = HostID(rawValue: raw) { host = h }
+        t3EnvironmentID = deps.preferences.string(Keys.lastT3Environment)
+        if host == .t3Code, t3EnvironmentID != nil { workspace = .chooseProject }
     }
 
     // MARK: Derived
 
     public var catalog: HostCatalog { deps.config.catalog(for: host) }
 
+    public var projects: [ProjectRef] {
+        guard host == .t3Code else { return diskProjects }
+        let registered = Set(t3Projects.filter { $0.environmentID == nil }.map(\.path))
+        return t3Projects + diskProjects.filter { !registered.contains($0.path) }
+    }
+
+    public var t3Machine: T3Machine? { t3Machines.first { $0.id == t3EnvironmentID } }
+
     public var projectPath: String? {
         switch workspace {
         case .project(let p): return p.path
+        case .chooseProject: return nil
         case .scratch: return JevBarConfig.expand(deps.config.scratchPath)
         case .newProject(let name):
             let slug = ContextDetector.slug(name)
@@ -144,7 +165,15 @@ public final class AppStore {
     }
 
     public var canLaunch: Bool {
-        !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isLaunching && projectPath != nil
+        guard !isLaunching, projectPath != nil, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        if host == .t3Code, t3EnvironmentID != nil {
+            guard case .project(let project) = workspace, project.environmentID == t3EnvironmentID,
+                  project.projectID != nil else { return false }
+            return t3Machine?.canLaunch == true
+        }
+        return true
     }
 
     /// Quota bars: the freshest snapshot we have (preview beats status).
@@ -164,21 +193,83 @@ public final class AppStore {
 
     // MARK: Setup
 
-    public func loadProjects(windowTitle: String? = nil) {
+    public func loadProjects(windowTitle: String? = nil) async {
+        projectRefresh += 1
+        let refresh = projectRefresh
+        let loadT3Projects = deps.loadT3Projects
+        async let inventory = loadT3Projects()
         let detector = ContextDetector(projectRoots: deps.config.projectRoots)
-        let ranked = ContextDetector.rank(detector.scan(), recent: recentProjects, windowTitle: windowTitle)
-        projects = ranked
-        // Keep a project the user picked this session; otherwise take the best guess.
-        if case .project(let current) = workspace, ranked.contains(current) { return }
-        if let first = ranked.first { selectWorkspace(.project(first)) }
+        let recent = recentProjects
+        let ranked = await Task.detached {
+            ContextDetector.rank(detector.scan(), recent: recent, windowTitle: windowTitle)
+        }.value
+        guard refresh == projectRefresh else { return }
+        diskProjects = ranked
+        if workspace == .scratch, !selectedWorkspace, (host != .t3Code || t3EnvironmentID == nil),
+           let first = ranked.first {
+            selectWorkspace(.project(first))
+        }
+        let loaded = await inventory
+        guard refresh == projectRefresh else { return }
+        t3Projects = loaded.projects
+        t3Machines = loaded.machines.isEmpty ? [.local] : loaded.machines
+        guard !isLaunching else { return }
+        switch workspace {
+        case .project(let current):
+            if let updated = projects.first(where: { $0.id == current.id }) {
+                updateWorkspace(.project(updated))
+            } else if current.environmentID != nil, t3Machine?.isReachable == true {
+                updateWorkspace(.chooseProject)
+            }
+        case .chooseProject, .scratch:
+            if workspace == .scratch, selectedWorkspace { return }
+            let environment = host == .t3Code ? t3EnvironmentID : nil
+            let candidates = projects.filter { $0.environmentID == environment }
+            let hintedPath = ranked.first?.path
+            let project = candidates.first { $0.path == hintedPath } ?? candidates.first
+            if let project { selectWorkspace(.project(project)) }
+        case .newProject:
+            break
+        }
     }
 
     public func selectWorkspace(_ choice: WorkspaceChoice) {
+        guard !isLaunching else { return }
+        selectedWorkspace = true
+        if case .project(let project) = choice {
+            if project.projectID != nil {
+                host = .t3Code
+            } else if let raw = deps.preferences.string(Keys.host(project.path)), let saved = HostID(rawValue: raw) {
+                host = saved
+            }
+            if host == .t3Code { rememberT3Environment(project.environmentID) }
+        } else if host == .t3Code, choice != .chooseProject {
+            rememberT3Environment(nil)
+        }
+        updateWorkspace(choice)
+    }
+
+    public func selectT3Machine(_ environmentID: String?) {
+        guard !isLaunching, host == .t3Code, t3EnvironmentID != environmentID,
+              t3Machines.contains(where: { $0.id == environmentID && $0.isReachable }) else { return }
+        rememberT3Environment(environmentID)
+        updateWorkspace(projectOnT3Machine(environmentID))
+    }
+
+    private func projectOnT3Machine(_ environmentID: String?) -> WorkspaceChoice {
+        let candidates = projects.filter { $0.environmentID == environmentID }
+        let match = candidates.first { $0.path == projectPath }
+        return (match ?? candidates.first).map(WorkspaceChoice.project) ?? (environmentID == nil ? .scratch : .chooseProject)
+    }
+
+    private func rememberT3Environment(_ environmentID: String?) {
+        t3EnvironmentID = environmentID
+        deps.preferences.set(environmentID, Keys.lastT3Environment)
+    }
+
+    private func updateWorkspace(_ choice: WorkspaceChoice) {
         guard choice != workspace else { return }
         workspace = choice
-        if case .project(let p) = choice, let raw = deps.preferences.string(Keys.host(p.path)), let h = HostID(rawValue: raw) {
-            host = h
-        }
         override = nil
         draftChanged(debounce: false)
     }
@@ -186,18 +277,18 @@ public final class AppStore {
     /// `⌘N`: Project → New project → Scratch → back to the last project.
     public func cycleNewWorkspace() {
         switch workspace {
-        case .project: selectWorkspace(.newProject(name: ""))
+        case .project, .chooseProject: selectWorkspace(.newProject(name: ""))
         case .newProject: selectWorkspace(.scratch)
-        case .scratch: selectWorkspace(projects.first.map(WorkspaceChoice.project) ?? .newProject(name: ""))
+        case .scratch: selectWorkspace(projects.first { $0.environmentID == nil }.map(WorkspaceChoice.project) ?? .newProject(name: ""))
         }
     }
 
     public func setNewProjectName(_ name: String) {
-        if case .newProject = workspace { workspace = .newProject(name: name); resetDraftKey() }
+        if !isLaunching, case .newProject = workspace { workspace = .newProject(name: name); resetDraftKey() }
     }
 
     public func setStakes(_ newValue: Stakes) {
-        guard newValue != stakes else { return }
+        guard !isLaunching, newValue != stakes else { return }
         stakes = newValue
         override = nil
         // Stakes switches are instant: the router reuses cached Jev scores.
@@ -205,11 +296,20 @@ public final class AppStore {
     }
 
     public func setHost(_ newValue: HostID) {
-        guard newValue != host else { return }
+        guard !isLaunching, newValue != host else { return }
         host = newValue
         override = nil
         deps.preferences.set(newValue.rawValue, Keys.lastHost)
-        if case .project(let p) = workspace { deps.preferences.set(newValue.rawValue, Keys.host(p.path)) }
+        if case .project(let p) = workspace, p.environmentID == nil {
+            deps.preferences.set(newValue.rawValue, Keys.host(p.path))
+        }
+        if host == .t3Code, t3EnvironmentID != nil {
+            workspace = projectOnT3Machine(t3EnvironmentID)
+        } else if case .project(let p) = workspace, p.environmentID != nil {
+            workspace = (diskProjects.first { $0.path == p.path } ?? diskProjects.first).map(WorkspaceChoice.project) ?? .scratch
+        } else if workspace == .chooseProject {
+            workspace = diskProjects.first.map(WorkspaceChoice.project) ?? .scratch
+        }
         draftChanged(debounce: false)
     }
 
@@ -304,6 +404,7 @@ public final class AppStore {
     }
 
     public func chooseOverride(_ choice: OverrideChoice?) {
+        guard !isLaunching else { return }
         if let choice, let routed = preview.response.flatMap({ binding(for: $0.selected) }), routed == choice.binding {
             override = nil  // Picking the router's own choice is not an override.
         } else {
@@ -316,35 +417,38 @@ public final class AppStore {
     /// Commit the decision, start the native thread, focus it, close the panel,
     /// then post the receipt. Router trouble never blocks the launch (§2 invariant 5).
     public func commit() async {
-        guard canLaunch, let path = projectPath else { return }
+        guard canLaunch, let request = launchRequest(mode: .commit), let path = request.workspace.path else { return }
         isLaunching = true
         notice = nil
         defer { isLaunching = false }
         let started = ContinuousClock.now
         let launcher = deps.launchers[host]
+        let launchPrompt = prompt
 
         var decision: LaunchResponse?
-        if let request = launchRequest(mode: .commit) {
-            do {
-                decision = try await deps.client.launch(request)
-                health = .online
-            } catch {
-                noteHealth(error)
-                notice = "Router unavailable (\(Self.describe(error))). Launched with \(host.label)'s default model."
-            }
+        do {
+            decision = try await deps.client.launch(request)
+            health = .online
+        } catch {
+            noteHealth(error)
+            notice = "Router unavailable (\(Self.describe(error)))."
         }
 
         if decision?.fallback == "manual", override == nil {
-            notice = "No qualified target for these stakes. Launched with \(host.label)'s default model."
+            notice = "No qualified target for these stakes."
         }
         let routed = decision.flatMap { binding(for: $0.selected) }
         let chosen = override?.binding ?? routed
+        var targetWorkspace = request.workspace
+        if targetWorkspace.environmentID == nil, targetWorkspace.strategy == .worktree {
+            targetWorkspace.baseRef = await ContextDetector.defaultBaseRef(for: path, runner: deps.runner)
+        }
         let command = NativeLaunchCommand(
-            host: host,
-            prompt: prompt,
-            workspace: workspaceDTO(path: path, baseRef: await baseRef(for: path)),
+            host: request.host,
+            prompt: launchPrompt,
+            workspace: targetWorkspace,
             binding: chosen,
-            idempotencyKey: draftKey,
+            idempotencyKey: request.idempotencyKey,
             projectTitle: projectTitle
         )
 
@@ -363,11 +467,16 @@ public final class AppStore {
             return
         }
 
-        rememberProject(path)
+        if targetWorkspace.environmentID == nil { rememberProject(path) }
         if let decision {
-            rememberDecisionWorkspace(decision.decisionID, path: result.projectPath ?? path)
+            rememberDecisionWorkspace(decision.decisionID, workspace: targetWorkspace, path: result.projectPath ?? path)
         }
-        Task { await launcher.focus(threadID: result.hostThreadID, focusURL: result.focusURL, projectPath: result.projectPath) }
+        let focusPath = targetWorkspace.environmentID == nil ? result.projectPath : nil
+        Task { await launcher.focus(threadID: result.hostThreadID, focusURL: result.focusURL, projectPath: focusPath) }
+        if chosen == nil, let reason = notice {
+            let model = result.observedBinding?.model ?? "\(host.label)'s default model"
+            notice = "\(reason) Launched with \(model)."
+        }
         // Build the receipt before resetDraft() clears the override.
         let launchedReceipt = decision.map { receipt($0, status: .launched, result: result, started: started) }
         let fallbackNotice = notice
@@ -430,10 +539,11 @@ public final class AppStore {
             if let link = decision.focusURL, let url = URL(string: link) { _ = await deps.opener.open(url) }
             return
         }
+        let workspace = workspace(for: decision)
         await launcher.focus(
             threadID: decision.hostThreadID,
             focusURL: decision.focusURL,
-            projectPath: workspacePath(for: decision)
+            projectPath: workspace.environmentID == nil ? workspace.path : nil
         )
     }
 
@@ -444,10 +554,13 @@ public final class AppStore {
             notice = "This thread can't be escalated from JevBar."
             return
         }
-        let path = workspacePath(for: decision)
-        if host == .t3Code && (path == nil || path?.isEmpty == true) {
-            notice = "Escalation failed: No workspace path known for this thread."
-            return
+        let workspace = workspace(for: decision)
+        if host == .t3Code {
+            let project = workspace.environmentID == nil ? workspace.path : workspace.projectID
+            guard let project, !project.isEmpty else {
+                notice = "Escalation failed: No project is known for this thread."
+                return
+            }
         }
         let started = ContinuousClock.now
         let esc: EscalateResponse
@@ -467,15 +580,16 @@ public final class AppStore {
         let command = NativeLaunchCommand(
             host: host,
             prompt: prompt,
-            workspace: Workspace(kind: .project, path: path, strategy: .root),
+            workspace: workspace,
             binding: esc.targetBinding,
             idempotencyKey: esc.escalationDecisionID
         )
         do {
             let result = try await launcher.launch(command)
             feedbackSent[decision.decisionID] = .tooWeak  // The router records this implicitly.
-            rememberDecisionWorkspace(esc.escalationDecisionID, path: result.projectPath ?? path)
-            await launcher.focus(threadID: result.hostThreadID, focusURL: result.focusURL, projectPath: result.projectPath)
+            rememberDecisionWorkspace(esc.escalationDecisionID, workspace: workspace, path: result.projectPath ?? workspace.path)
+            let focusPath = workspace.environmentID == nil ? result.projectPath : nil
+            await launcher.focus(threadID: result.hostThreadID, focusURL: result.focusURL, projectPath: focusPath)
             let ms = Self.milliseconds(since: started)
             try? await deps.client.receipt(ReceiptRequest(
                 decisionID: esc.escalationDecisionID, status: .launched, host: host,
@@ -533,34 +647,33 @@ public final class AppStore {
             host: host,
             stakes: stakes,
             prompt: text,
-            workspace: workspaceDTO(path: path, baseRef: nil),
+            workspace: workspaceDTO(path: path),
             hostCatalog: catalog
         )
     }
 
-    private func workspaceDTO(path: String, baseRef: String?) -> Workspace {
+    private func workspaceDTO(path: String) -> Workspace {
         switch workspace {
         case .project(let p):
             let worktree = useWorktree && p.isGitRepo
-            return Workspace(kind: .project, path: path, strategy: worktree ? .worktree : .root, baseRef: worktree ? baseRef : nil)
+            return Workspace(kind: .project, projectID: host == .t3Code ? p.projectID : nil,
+                             environmentID: host == .t3Code ? p.environmentID : nil,
+                             path: path, strategy: worktree ? .worktree : .root)
         case .scratch:
             return Workspace(kind: .scratch, path: path, strategy: .root)
         case .newProject:
             return Workspace(kind: .newProject, path: path, strategy: .root)
+        case .chooseProject:
+            return Workspace(kind: .project, strategy: .root)
         }
     }
 
     private var projectTitle: String? {
         switch workspace {
-        case .project: return nil
+        case .project, .chooseProject: return nil
         case .scratch: return "Scratch"
         case .newProject(let name): return name
         }
-    }
-
-    private func baseRef(for path: String) async -> String? {
-        guard case .project(let p) = workspace, useWorktree, p.isGitRepo else { return nil }
-        return await ContextDetector.defaultBaseRef(for: path, runner: deps.runner)
     }
 
     /// The router's `host_binding`, or one rebuilt from `harness`/`model`/`effort`.
@@ -615,14 +728,28 @@ public final class AppStore {
         deps.preferences.set(host.rawValue, Keys.host(path))
     }
 
-    private func rememberDecisionWorkspace(_ decisionID: String, path: String?) {
+    private func rememberDecisionWorkspace(_ decisionID: String, workspace: Workspace, path: String?) {
+        if workspace.environmentID != nil, let data = try? JSONEncoder().encode(workspace) {
+            deps.preferences.set(String(decoding: data, as: UTF8.self), Keys.decisionTarget(decisionID))
+            return
+        }
         guard let path, !path.isEmpty else { return }
         deps.preferences.set(path, Keys.decisionWorkspace(decisionID))
     }
 
-    private func workspacePath(for decision: RecentDecision) -> String? {
-        if let path = decision.workspacePath, !path.isEmpty { return path }
-        return deps.preferences.string(Keys.decisionWorkspace(decision.decisionID))
+    private func workspace(for decision: RecentDecision) -> Workspace {
+        let saved = deps.preferences.string(Keys.decisionTarget(decision.decisionID)).flatMap {
+            try? JSONDecoder().decode(Workspace.self, from: Data($0.utf8))
+        }
+        if var remote = saved ?? decision.workspaceTarget, remote.environmentID != nil {
+            remote.kind = .project
+            remote.strategy = .root
+            remote.baseRef = nil
+            return remote
+        }
+        let path = decision.workspacePath.flatMap { $0.isEmpty ? nil : $0 }
+            ?? deps.preferences.string(Keys.decisionWorkspace(decision.decisionID))
+        return Workspace(kind: .project, path: path, strategy: .root)
     }
 
     private func noteHealth(_ error: Error) {
@@ -649,10 +776,12 @@ public final class AppStore {
 
     enum Keys {
         static let lastHost = "lastHost"
+        static let lastT3Environment = "lastT3Environment"
         static let recentProjects = "recentProjects"
         static let routerURL = "routerURL"
         static func host(_ path: String) -> String { "host:\(path)" }
         static func decisionWorkspace(_ decisionID: String) -> String { "workspace:\(decisionID)" }
+        static func decisionTarget(_ decisionID: String) -> String { "workspaceTarget:\(decisionID)" }
     }
 
     public static func savedRouterURL(_ prefs: any KeyValueStore) -> URL? {

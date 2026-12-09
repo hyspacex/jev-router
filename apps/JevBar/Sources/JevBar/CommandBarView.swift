@@ -59,6 +59,7 @@ struct CommandBarView: View {
                 .font(.system(size: 20))
                 .lineLimit(1...7)
                 .focused($promptFocused)
+                .disabled(store.isLaunching)
             if store.isLaunching {
                 ProgressView().controlSize(.small)
             }
@@ -71,6 +72,7 @@ struct CommandBarView: View {
     private var placeholder: String {
         switch store.workspace {
         case .project(let p): return "What should the agent do in \(p.name)?"
+        case .chooseProject: return "Choose a T3 project"
         case .scratch: return "Try something in Scratch…"
         case .newProject: return "Describe the new project…"
         }
@@ -102,23 +104,28 @@ struct CommandBarView: View {
                 .help("Run in a fresh git worktree or in the project folder")
             }
             hostChip
+            if store.host == .t3Code { machineChip }
             Spacer(minLength: 8)
             StakesPicker(selection: store.stakes) { store.setStakes($0) }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
+        .disabled(store.isLaunching)
     }
 
     private var workspaceChip: some View {
         Menu {
             Section("Projects") {
-                ForEach(store.projects.prefix(15)) { project in
-                    Button(project.name) { store.selectWorkspace(.project(project)) }
+                ForEach(store.projects) { project in
+                    let machine = store.t3Machines.first { $0.id == project.environmentID }?.label
+                    let name = store.host == .t3Code ? "\(project.name) · \(machine ?? "Linked machine")" : project.name
+                    Button(name) { store.selectWorkspace(.project(project)) }
                 }
             }
             Divider()
-            Button("New project…  ⌘N") { store.selectWorkspace(.newProject(name: "")) }
-            Button("Scratch") { store.selectWorkspace(.scratch) }
+            let remote = store.host == .t3Code && store.t3EnvironmentID != nil
+            Button(remote ? "New project on this Mac…" : "New project…  ⌘N") { store.selectWorkspace(.newProject(name: "")) }
+            Button(remote ? "Scratch on this Mac" : "Scratch") { store.selectWorkspace(.scratch) }
         } label: {
             ChipLabel(systemImage: workspaceSymbol, text: store.workspace.label,
                       tint: store.workspace == .scratch ? .purple : nil)
@@ -131,7 +138,7 @@ struct CommandBarView: View {
 
     private var workspaceSymbol: String {
         switch store.workspace {
-        case .project: return "folder.fill"
+        case .project, .chooseProject: return "folder.fill"
         case .scratch: return "scribble.variable"
         case .newProject: return "plus.rectangle.on.folder"
         }
@@ -154,6 +161,35 @@ struct CommandBarView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Where the thread runs (remembered per project)")
+    }
+
+    private var machineChip: some View {
+        let label = store.t3Machine.map(machineLabel) ?? "Linked machine · Unavailable"
+        return Menu {
+            ForEach(store.t3Machines) { machine in
+                Button {
+                    store.selectT3Machine(machine.id)
+                } label: {
+                    Label(machineLabel(machine), systemImage: machine.id == store.t3EnvironmentID ? "checkmark" : "desktopcomputer")
+                }
+                .disabled(!machine.isReachable)
+            }
+        } label: {
+            ChipLabel(systemImage: "desktopcomputer", text: label)
+                .frame(maxWidth: 180)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(label)
+        .accessibilityLabel("T3 Code machine")
+    }
+
+    private func machineLabel(_ machine: T3Machine) -> String {
+        if !machine.isReachable { return "\(machine.label) · Unavailable" }
+        if !machine.canLaunch { return "\(machine.label) · Read only" }
+        return machine.label
     }
 
     // MARK: Footer
@@ -204,6 +240,10 @@ struct CommandBarView: View {
     }
 
     private var idleHint: String {
+        if store.host == .t3Code, store.t3EnvironmentID != nil {
+            if store.t3Machine?.isReachable != true { return "Linked machine unavailable" }
+            if store.t3Machine?.canLaunch != true { return "This T3 link is read only" }
+        }
         switch store.health {
         case .unauthorized: return "Router needs an admin token"
         case .offline: return "Router offline: launches use the host default"

@@ -91,7 +91,7 @@ final class CommandPanelController {
         panel.makeKeyAndOrderFront(nil)
         ui.focusToken += 1
         // Show first, scan after: the panel must appear in well under 50ms.
-        DispatchQueue.main.async { [store] in store.loadProjects(windowTitle: hint) }
+        Task { await store.loadProjects(windowTitle: hint) }
     }
 
     func hide() {

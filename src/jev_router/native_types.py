@@ -47,6 +47,7 @@ class HostCatalog(Base):
 class Workspace(Base):
     kind: Literal["project", "new_project", "scratch"] = "project"
     project_id: str | None = None
+    environment_id: str | None = Field(default=None, min_length=1, max_length=512)
     path: str | None = None
     strategy: Literal["root", "worktree", "existing_worktree"] = "root"
     base_ref: str | None = None

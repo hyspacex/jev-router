@@ -95,6 +95,8 @@ def workspace_identity(workspace: Workspace) -> tuple[str | None, str | None]:
     path = workspace.path
     key = path.rstrip("/\\") if path else workspace.project_id
     hint = scrub.workspace_hint(f"<cwd>{path}</cwd>") if path else None
+    if key and workspace.environment_id:
+        return opaque_key("workspace", f"{workspace.environment_id}\0{key}"), hint
     return (opaque_key("workspace", key) if key else None, hint)
 
 
@@ -338,10 +340,13 @@ class NativeService:
         if not idem:
             return response
         workspace_key, workspace_hint = workspace_identity(req.workspace)
+        workspace_target = req.workspace.model_dump(
+            include={"kind", "project_id", "environment_id"}, exclude_none=True,
+        ) if host == "t3_code" and req.workspace.environment_id else None
         return self.store.save_decision({
             "decision_id": decision_id, "idempotency_key": idem, "created_at": time.time(),
             "host": host, "stakes": req.stakes, "protected": int(protected),
-            "workspace_key": workspace_key, "workspace_hint": workspace_hint,
+            "workspace_key": workspace_key, "workspace_hint": workspace_hint, "workspace_target": workspace_target,
             "title": self.store.text(req.prompt, scrub.TITLE_MAX_CHARS),
             "prompt_preview": self.store.text(req.prompt, scrub.PREVIEW_MAX_CHARS),
             "config_hash": self.config.config_hash, "rule_name": rule,
@@ -649,7 +654,9 @@ class NativeService:
             "host": host, "parent_decision_id": row["decision_id"],
             "escalation_reason": self.store.text(req.reason), "stakes": row["stakes"],
             "protected": row["protected"], "workspace_key": row["workspace_key"],
-            "workspace_hint": row["workspace_hint"], "title": row["title"] if self.store.log_state else None,
+            "workspace_hint": row["workspace_hint"],
+            "workspace_target": row["workspace_target"] if host == "t3_code" else None,
+            "title": row["title"] if self.store.log_state else None,
             "config_hash": self.config.config_hash, "rule_name": "escalation", "lane_name": picked.lane,
             "requested_target": selected, "catalog_json": catalog, "response_json": response,
         }, parent=row["decision_id"])
@@ -677,6 +684,7 @@ class NativeService:
                 "host": row["host"], "host_thread_id": row["host_thread_id"],
                 "focus_handle": row["focus_handle"] or row["host_thread_id"],
                 "focus_url": row["focus_handle"], "stakes": row["stakes"],
+                "workspace_target": row["workspace_target"],
                 "harness": target.harness if target else requested.get("harness"),
                 "model": (row["observed_target"] or {}).get("model", requested.get("model")),
                 "effort": turns[0]["from_effort"] if turns else current_effort,
