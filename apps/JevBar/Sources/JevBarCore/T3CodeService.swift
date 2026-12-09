@@ -4,13 +4,14 @@ import os
 
 let t3Log = Logger(subsystem: "local.jev-router.JevBar", category: "t3")
 
-public struct T3Machine: Decodable, Sendable, Hashable, Identifiable {
+public struct T3Machine: Codable, Sendable, Hashable, Identifiable {
     public let environmentId: String?
     public let label: String
     public var status: String
     public let access: String?
 
     public var id: String? { environmentId }
+    public var isChecking: Bool { status == "checking" }
     public var isReachable: Bool { status == "reachable" }
     public var canLaunch: Bool { isReachable && access != "read-only" }
 
@@ -19,14 +20,49 @@ public struct T3Machine: Decodable, Sendable, Hashable, Identifiable {
     )
 }
 
-public struct T3Inventory: Sendable {
+public struct T3Inventory: Codable, Sendable {
     public var machines: [T3Machine]
     public var projects: [ProjectRef]
 
-    public init(machines: [T3Machine], projects: [ProjectRef]) {
+    public init(machines: [T3Machine] = [.local], projects: [ProjectRef] = []) {
         self.machines = machines
         self.projects = projects
     }
+
+    mutating func setLinkedStatus(_ status: String) {
+        for index in machines.indices where machines[index].id != nil {
+            machines[index].status = status
+        }
+    }
+
+    mutating func apply(_ update: T3InventoryUpdate) {
+        switch update {
+        case .linkedMachines(let linked):
+            guard let linked else {
+                setLinkedStatus("unavailable")
+                return
+            }
+            machines = [.local] + linked
+            let linkedIDs = Set(linked.compactMap(\.id))
+            projects.removeAll { project in
+                guard let id = project.environmentID else { return false }
+                return !linkedIDs.contains(id)
+            }
+        case .projects(let machine, let rows):
+            guard let index = machines.firstIndex(where: { $0.id == machine.id }) else { return }
+            machines[index] = machine
+            guard let rows else { return }
+            projects.removeAll { $0.environmentID == machine.id }
+            projects.append(contentsOf: rows.filter { !$0.isT3Placeholder })
+        }
+    }
+}
+
+public enum T3InventoryUpdate: Sendable {
+    /// A failed listing leaves known links in place.
+    case linkedMachines([T3Machine]?)
+    /// A failed project list leaves the machine's previous projects in place.
+    case projects(machine: T3Machine, rows: [ProjectRef]?)
 }
 
 /// Uses the external MCP tools exposed by the local T3 server. T3 forwards
@@ -59,9 +95,7 @@ public struct T3CodeService: Sendable {
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".t3", directoryHint: .isDirectory)
     }
 
-    static func parseMachines(_ output: String) throws -> [T3Machine] {
-        try JSONDecoder().decode([T3Machine].self, from: Data(output.utf8)).filter { $0.id != nil }
-    }
+    private struct EnvironmentLinks: Decodable { let links: [T3Machine] }
 
     struct ProjectPage: Decodable {
         struct Row: Decodable {
@@ -92,50 +126,59 @@ public struct T3CodeService: Sendable {
         }
     }
 
-    public func inventory() async -> T3Inventory {
-        guard let executable, (try? endpoint()) != nil else {
-            t3Log.error("T3 inventory skipped: executable=\(self.executable ?? "nil", privacy: .public) home=\(home.path, privacy: .public)")
-            return T3Inventory(machines: [], projects: [])
-        }
-        let linked: [T3Machine]
-        let args = ["environment", "list", "--base-dir", home.path, "--json"]
+    public func refreshInventory(publish: @escaping @Sendable (T3InventoryUpdate) async -> Void) async {
+        // Separate MCP sessions let the local list finish while T3 probes a peer.
+        async let local: Void = refreshProjects(on: .local, timeout: 3, publish: publish)
+        async let linked: Void = refreshLinkedMachines(publish: publish)
+        _ = await (local, linked)
+    }
+
+    private func refreshLinkedMachines(publish: @escaping @Sendable (T3InventoryUpdate) async -> Void) async {
+        let start = ContinuousClock.now
+        let links: [T3Machine]
         do {
-            let result = try await runner.run(executable, args)
-            t3Log.notice("environment list exit=\(result.exitCode) out=\(result.stdout.count) err=\(result.stderr.prefix(300), privacy: .public)")
-            linked = result.succeeded ? try Self.parseMachines(result.stdout) : []
+            links = try await withSession(operate: false, timeout: 3) { session in
+                try await session.call("t3_environment_links", [:], as: EnvironmentLinks.self, timeout: 15).links
+            }.filter { $0.id != nil }
         } catch {
-            t3Log.error("environment list failed: \(String(describing: error), privacy: .public)")
-            linked = []
+            t3Log.error("environment links failed after \(String(describing: start.duration(to: .now)), privacy: .public): \(String(describing: error), privacy: .public)")
+            await publish(.linkedMachines(nil))
+            return
         }
-        let machines = [.local] + linked
-        let projectsByMachine: [Int: [ProjectRef]]
-        do {
-            projectsByMachine = try await withSession(operate: false, timeout: 2.5) { session in
-            await withTaskGroup(of: (Int, [ProjectRef]?).self) { group in
-                for (index, machine) in machines.enumerated() where machine.isReachable {
-                    group.addTask {
-                        do { return (index, try await session.projects(environmentID: machine.id)) } catch {
-                            t3Log.error("project list \(machine.label, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-                            return (index, nil)
-                        }
-                    }
+        let elapsed = String(describing: start.duration(to: .now))
+        t3Log.debug("environment links: \(links.count) linked machines in \(elapsed, privacy: .public)")
+        let machines = links.map { machine in
+            var pending = machine
+            pending.status = machine.isReachable ? "checking" : "unavailable"
+            return pending
+        }
+        await publish(.linkedMachines(machines))
+        await withTaskGroup(of: Void.self) { group in
+            for machine in links {
+                if machine.isReachable {
+                    group.addTask { await refreshProjects(on: machine, timeout: 12, publish: publish) }
+                } else {
+                    t3Log.debug("project list \(machine.label, privacy: .public) skipped: unavailable after \(elapsed, privacy: .public)")
                 }
-                var rows: [Int: [ProjectRef]] = [:]
-                for await (index, projects) in group { rows[index] = projects }
-                return rows
             }
+        }
+    }
+
+    private func refreshProjects(on machine: T3Machine, timeout: TimeInterval,
+                                 publish: @Sendable (T3InventoryUpdate) async -> Void) async {
+        let start = ContinuousClock.now
+        do {
+            let projects = try await withSession(operate: false, timeout: 3) { session in
+                try await session.projects(environmentID: machine.id, timeout: timeout)
             }
+            t3Log.debug("project list \(machine.label, privacy: .public): \(projects.count) projects in \(String(describing: start.duration(to: .now)), privacy: .public)")
+            await publish(.projects(machine: machine, rows: projects))
         } catch {
-            t3Log.error("T3 session failed: \(String(describing: error), privacy: .public)")
-            projectsByMachine = [:]
+            t3Log.error("project list \(machine.label, privacy: .public) failed after \(String(describing: start.duration(to: .now)), privacy: .public): \(String(describing: error), privacy: .public)")
+            var failed = machine
+            if machine.id != nil { failed.status = "unavailable" }
+            await publish(.projects(machine: failed, rows: nil))
         }
-        var available = machines
-        for index in available.indices.dropFirst() where projectsByMachine[index] == nil {
-            available[index].status = "unavailable"
-        }
-        let projects = machines.indices.flatMap { projectsByMachine[$0] ?? [] }
-        t3Log.debug("T3 inventory: \(available.map { "\($0.label)=\($0.status)" }.joined(separator: ", "), privacy: .public); projects \(projects.map { "\($0.name)@\($0.environmentID ?? "local")" }.joined(separator: ", "), privacy: .public)")
-        return T3Inventory(machines: available, projects: projects)
     }
 
     static func launchArguments(_ command: NativeLaunchCommand) throws -> [String: JSONValue] {
@@ -350,7 +393,7 @@ public struct T3CodeService: Sendable {
             _ = try? await transport.send(HTTPRequest(method: "DELETE", url: url, headers: headers, timeout: 1))
         }
 
-        func projects(environmentID: String?) async throws -> [ProjectRef] {
+        func projects(environmentID: String?, timeout: TimeInterval) async throws -> [ProjectRef] {
             var cursor = 0
             var projects: [ProjectRef] = []
             let clock = ContinuousClock()

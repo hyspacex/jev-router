@@ -50,6 +50,8 @@ public enum RouterHealth: Sendable, Equatable {
     case offline(String)
 }
 
+public typealias T3InventoryRefresh = @Sendable (@escaping @Sendable (T3InventoryUpdate) async -> Void) async -> Void
+
 /// Everything the store talks to, injected so tests run without network or processes.
 public struct AppDependencies {
     public var client: RouterClient
@@ -57,7 +59,7 @@ public struct AppDependencies {
     public var opener: any URLOpener
     public var preferences: any KeyValueStore
     public var config: JevBarConfig
-    public var loadT3Projects: @Sendable () async -> T3Inventory
+    public var refreshT3Inventory: T3InventoryRefresh
     /// Debounce sleep; tests pass one that returns at once.
     public var sleep: @Sendable (Duration) async throws -> Void
     public var newKey: @Sendable () -> String
@@ -68,7 +70,7 @@ public struct AppDependencies {
         opener: any URLOpener,
         preferences: any KeyValueStore,
         config: JevBarConfig = .default,
-        loadT3Projects: @escaping @Sendable () async -> T3Inventory = { T3Inventory(machines: [], projects: []) },
+        refreshT3Inventory: @escaping T3InventoryRefresh = { _ in },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         newKey: @escaping @Sendable () -> String = { "launch-\(UUID().uuidString.lowercased())" }
     ) {
@@ -77,7 +79,7 @@ public struct AppDependencies {
         self.opener = opener
         self.preferences = preferences
         self.config = config
-        self.loadT3Projects = loadT3Projects
+        self.refreshT3Inventory = refreshT3Inventory
         self.sleep = sleep
         self.newKey = newKey
     }
@@ -96,10 +98,9 @@ public final class AppStore {
     public private(set) var stakes: Stakes = .normal
     public private(set) var host: HostID = .t3Code
     public private(set) var workspace: WorkspaceChoice = .scratch
-    public private(set) var t3Machines: [T3Machine] = [.local]
     public private(set) var t3EnvironmentID: String?
     private var diskProjects: [ProjectRef] = []
-    private var t3Projects: [ProjectRef] = []
+    private var t3Inventory = T3Inventory()
     public private(set) var preview: PreviewState = .idle
     public var isPreviewOpen: Bool = false
     public private(set) var override: OverrideChoice?
@@ -123,7 +124,8 @@ public final class AppStore {
     private var previewTask: Task<Void, Never>?
     private var previewGeneration = 0
     private var pollTask: Task<Void, Never>?
-    private var projectRefresh = 0
+    private var projectRefresh: (started: ContinuousClock.Instant, task: Task<Void, Never>)?
+    private var projectScanPending = false
     private var selectedWorkspace = false
 
     public init(deps: AppDependencies) {
@@ -131,7 +133,14 @@ public final class AppStore {
         self.draftKey = deps.newKey()
         if let raw = deps.preferences.string(Keys.lastHost), let h = HostID(rawValue: raw) { host = h }
         t3EnvironmentID = deps.preferences.string(Keys.lastT3Environment)
-        if host == .t3Code, t3EnvironmentID != nil { workspace = .chooseProject }
+        if let cached = deps.preferences.string(Keys.t3Inventory),
+           let inventory = try? JSONDecoder().decode(T3Inventory.self, from: Data(cached.utf8)) {
+            t3Inventory = inventory
+            t3Inventory.setLinkedStatus("unavailable")
+        }
+        if host == .t3Code, t3EnvironmentID != nil {
+            workspace = registeredProjects.first.map(WorkspaceChoice.project) ?? .chooseProject
+        }
     }
 
     // MARK: Derived
@@ -142,7 +151,7 @@ public final class AppStore {
 
     public var registeredProjects: [ProjectRef] {
         guard host == .t3Code else { return [] }
-        return t3Projects.filter { $0.environmentID == t3EnvironmentID }
+        return t3Inventory.projects.filter { $0.environmentID == t3EnvironmentID }
     }
 
     public var otherFolders: [ProjectRef] {
@@ -152,6 +161,8 @@ public final class AppStore {
     }
 
     public var projects: [ProjectRef] { registeredProjects + otherFolders }
+
+    public var t3Machines: [T3Machine] { t3Inventory.machines }
 
     public var t3Machine: T3Machine? { t3Machines.first { $0.id == t3EnvironmentID } }
 
@@ -197,27 +208,60 @@ public final class AppStore {
     // MARK: Setup
 
     public func loadProjects(windowTitle: String? = nil) async {
-        projectRefresh += 1
-        let refresh = projectRefresh
-        let loadT3Projects = deps.loadT3Projects
-        async let inventory = loadT3Projects()
+        let started = ContinuousClock.now
+        if let projectRefresh, projectRefresh.started.duration(to: started) < .seconds(30) {
+            await projectRefresh.task.value
+            return
+        }
+        projectRefresh?.task.cancel()
+        projectScanPending = true
+        t3Inventory.setLinkedStatus("checking")
+        let refreshInventory = deps.refreshT3Inventory
         let detector = ContextDetector(projectRoots: deps.config.projectRoots)
         let recent = recentProjects
-        let ranked = await Task.detached {
-            ContextDetector.rank(detector.scan(), recent: recent, windowTitle: windowTitle)
-                .filter { !$0.isT3Placeholder }
-        }.value
-        guard refresh == projectRefresh else { return }
-        diskProjects = ranked
-        if workspace == .scratch, !selectedWorkspace, allowsLocalWorkspaces,
-           let first = ranked.first {
-            selectWorkspace(.project(first))
+        let task = Task { [weak self] in
+            async let inventory: Void = refreshInventory { [weak store = self] update in
+                await store?.applyInventoryUpdate(update, started: started)
+            }
+            let ranked = await Task.detached {
+                ContextDetector.rank(detector.scan(), recent: recent, windowTitle: windowTitle)
+                    .filter { !$0.isT3Placeholder }
+            }.value
+            self?.applyDiskProjects(ranked, started: started)
+            await inventory
+            self?.finishProjectRefresh(started: started)
         }
-        let loaded = await inventory
-        guard refresh == projectRefresh else { return }
-        t3Projects = loaded.projects.filter { !$0.isT3Placeholder }
-        t3Machines = loaded.machines.isEmpty ? [.local] : loaded.machines
-        guard !isLaunching else { return }
+        projectRefresh = (started, task)
+        await task.value
+    }
+
+    private func applyDiskProjects(_ ranked: [ProjectRef], started: ContinuousClock.Instant) {
+        guard projectRefresh?.started == started else { return }
+        diskProjects = ranked
+        projectScanPending = false
+        if allowsLocalWorkspaces { reconcileProjectSelection() }
+    }
+
+    private func applyInventoryUpdate(_ update: T3InventoryUpdate, started: ContinuousClock.Instant) {
+        guard projectRefresh?.started == started else { return }
+        t3Inventory.apply(update)
+        if let data = try? JSONEncoder().encode(t3Inventory) {
+            deps.preferences.set(String(decoding: data, as: UTF8.self), Keys.t3Inventory)
+        }
+        if case .projects(let machine, _) = update, host == .t3Code, machine.id == t3EnvironmentID {
+            reconcileProjectSelection()
+        }
+    }
+
+    private func finishProjectRefresh(started: ContinuousClock.Instant) {
+        guard projectRefresh?.started == started else { return }
+        projectRefresh = nil
+        let machines = t3Machines.map { "\($0.label)=\($0.status)" }.joined(separator: ", ")
+        t3Log.debug("T3 inventory: \(machines, privacy: .public); \(self.t3Inventory.projects.count) projects")
+    }
+
+    private func reconcileProjectSelection() {
+        guard !isLaunching, !allowsLocalWorkspaces || !projectScanPending else { return }
         switch workspace {
         case .project(let current):
             if let updated = projects.first(where: { $0.id == current.id }) {
@@ -228,8 +272,11 @@ public final class AppStore {
         case .chooseProject, .scratch:
             if workspace == .scratch, selectedWorkspace { return }
             // Prefer the project the window title or recent use points at, on whichever machine is selected.
-            let hint = ranked.first
-            let project = projects.first { $0.path == hint?.path || $0.name == hint?.name } ?? projects.first
+            let hint = diskProjects.first
+            let candidates = projects
+            let project = candidates.first { $0.path == hint?.path }
+                ?? candidates.first { $0.name == hint?.name }
+                ?? candidates.first
             if let project { selectWorkspace(.project(project)) }
         case .newProject:
             break
@@ -254,7 +301,7 @@ public final class AppStore {
 
     public func selectT3Machine(_ environmentID: String?) {
         guard !isLaunching, host == .t3Code, t3EnvironmentID != environmentID,
-              t3Machines.contains(where: { $0.id == environmentID && $0.isReachable }) else { return }
+              t3Machines.contains(where: { $0.id == environmentID }) else { return }
         rememberT3Environment(environmentID)
         updateWorkspace(projectOnT3Machine())
     }
@@ -786,6 +833,7 @@ public final class AppStore {
     enum Keys {
         static let lastHost = "lastHost"
         static let lastT3Environment = "lastT3Environment"
+        static let t3Inventory = "t3Inventory"
         static let recentProjects = "recentProjects"
         static let routerURL = "routerURL"
         static func host(_ path: String) -> String { "host:\(path)" }

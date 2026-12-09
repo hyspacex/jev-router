@@ -341,9 +341,11 @@ struct AppStoreTests {
                                          projectID: "mini-placeholder", environmentID: "mini")
         var deps = h.store.deps
         deps.config.projectRoots = [root.path]
-        deps.loadT3Projects = {
-            T3Inventory(machines: [.local, air, mini],
-                        projects: [localPlaceholder, registered, airPlaceholder, remote, secondRemote, miniPlaceholder])
+        deps.refreshT3Inventory = { publish in
+            await publish(.linkedMachines([air, mini]))
+            await publish(.projects(machine: .local, rows: [localPlaceholder, registered]))
+            await publish(.projects(machine: air, rows: [airPlaceholder, remote, secondRemote]))
+            await publish(.projects(machine: mini, rows: [miniPlaceholder]))
         }
         let store = AppStore(deps: deps)
         await store.loadProjects(windowTitle: registered.path)
@@ -379,6 +381,102 @@ struct AppStoreTests {
         #expect(reopened.workspace == .project(remote))
     }
 
+    @Test func cachedProjectsStayVisibleWhileRefreshPublishesLocalProjectsAndTheAirFails() async throws {
+        let h = Harness()
+        let suite = "JevBar-inventory-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let air = T3Machine(environmentId: "air", label: "MacBook Air", status: "reachable", access: "full-access")
+        let remote = ProjectRef(name: "Air project", path: "/air/repo", isGitRepo: true,
+                                projectID: "air-repo", environmentID: "air", repositoryCanonicalKey: "github.com/example/repo")
+        let oldLocal = ProjectRef(name: "Old", path: "/local/old", isGitRepo: true, projectID: "old")
+        let newLocal = ProjectRef(name: "New", path: "/local/new", isGitRepo: true, projectID: "new")
+        var deps = h.store.deps
+        deps.preferences = UserDefaultsStore(defaults)
+        deps.config.projectRoots = []
+        deps.refreshT3Inventory = { publish in
+            await publish(.linkedMachines([air]))
+            await publish(.projects(machine: air, rows: [remote]))
+            await publish(.projects(machine: .local, rows: [oldLocal]))
+        }
+        let first = AppStore(deps: deps)
+        await first.loadProjects()
+        first.selectT3Machine("air")
+        #expect(first.t3EnvironmentID == "air")
+
+        let (localUpdates, localPublished) = AsyncStream<Void>.makeStream()
+        let (remoteGate, finishRemote) = AsyncStream<Void>.makeStream()
+        defer { finishRemote.finish() }
+        let refreshes = Locked(0)
+        deps.preferences = UserDefaultsStore(try #require(UserDefaults(suiteName: suite)))
+        deps.refreshT3Inventory = { publish in
+            refreshes.mutate { $0 += 1 }
+            var checking = air
+            checking.status = "checking"
+            await publish(.linkedMachines([checking]))
+            await publish(.projects(machine: .local, rows: [newLocal]))
+            localPublished.finish()
+            for await _ in remoteGate {}
+            var unavailable = air
+            unavailable.status = "unavailable"
+            await publish(.projects(machine: unavailable, rows: nil))
+        }
+        let reopened = AppStore(deps: deps)
+        reopened.prompt = "Run on the Air"
+        #expect(reopened.t3EnvironmentID == "air")
+        #expect(reopened.t3Machine?.label == air.label)
+        #expect(reopened.t3Machine?.access == air.access)
+        #expect(reopened.workspace == .project(remote))
+        #expect(reopened.registeredProjects == [remote])
+        #expect(!reopened.canLaunch)
+        let refresh = Task { await reopened.loadProjects() }
+        for await _ in localUpdates {}
+        #expect(reopened.t3Machine?.isChecking == true)
+        #expect(reopened.registeredProjects == [remote])
+        #expect(!reopened.canLaunch)
+        reopened.selectT3Machine(nil)
+        #expect(reopened.registeredProjects == [newLocal])
+        reopened.selectT3Machine("air")
+
+        let release = Task { finishRemote.finish() }
+        await reopened.loadProjects()
+        await release.value
+        await refresh.value
+        #expect(refreshes.get() == 1)
+        #expect(reopened.t3Machine?.status == "unavailable")
+        #expect(reopened.t3EnvironmentID == "air")
+        #expect(reopened.workspace == .project(remote))
+        #expect(reopened.registeredProjects == [remote])
+        #expect(!reopened.canLaunch)
+        let restored = AppStore(deps: deps)
+        #expect(restored.t3EnvironmentID == "air")
+        #expect(restored.registeredProjects == [remote])
+        restored.selectT3Machine(nil)
+        #expect(restored.registeredProjects == [newLocal])
+    }
+
+    @Test func aFailedLinkListingKeepsKnownMachinesAndProjects() async throws {
+        let h = Harness()
+        let air = T3Machine(environmentId: "air", label: "MacBook Air", status: "reachable", access: "read-only")
+        let project = ProjectRef(name: "Air project", path: "/air/repo", isGitRepo: true,
+                                 projectID: "air-repo", environmentID: "air")
+        var deps = h.store.deps
+        deps.config.projectRoots = []
+        deps.preferences.set("air", AppStore.Keys.lastT3Environment)
+        let cache = T3Inventory(machines: [.local, air], projects: [project])
+        deps.preferences.set(String(decoding: try JSONEncoder().encode(cache), as: UTF8.self), AppStore.Keys.t3Inventory)
+        deps.refreshT3Inventory = { publish in
+            await publish(.linkedMachines(nil))
+            await publish(.projects(machine: .local, rows: []))
+        }
+        let store = AppStore(deps: deps)
+        await store.loadProjects()
+        #expect(store.t3Machines.map(\.id) == [nil, "air"])
+        #expect(store.t3Machine?.status == "unavailable")
+        #expect(store.t3Machine?.access == "read-only")
+        #expect(store.workspace == .project(project))
+    }
+
     @Test func machineSwitchMatchesRepositoryBeforeTitleAndPathAndEscalatesOnTheSameMachine() async throws {
         let h = Harness()
         let air = T3Machine(environmentId: "air", label: "MacBook Air", status: "reachable", access: "full-access")
@@ -397,7 +495,11 @@ struct AppStoreTests {
                                   projectID: "same-name", environmentID: "air")
         let samePath = ProjectRef(name: "Another repo", path: local.path, isGitRepo: true,
                                   projectID: "same-path", environmentID: "air")
-        deps.loadT3Projects = { T3Inventory(machines: [.local, air], projects: [local, samePath, sameName, project]) }
+        deps.refreshT3Inventory = { publish in
+            await publish(.linkedMachines([air]))
+            await publish(.projects(machine: .local, rows: [local]))
+            await publish(.projects(machine: air, rows: [samePath, sameName, project]))
+        }
         let store = AppStore(deps: deps)
         await store.loadProjects()
         #expect(store.workspace == .project(local))

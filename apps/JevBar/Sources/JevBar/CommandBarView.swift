@@ -188,7 +188,6 @@ struct CommandBarView: View {
                 } label: {
                     Label(machineLabel(machine), systemImage: machine.id == store.t3EnvironmentID ? "checkmark" : "desktopcomputer")
                 }
-                .disabled(!machine.isReachable)
             }
         } label: {
             ChipLabel(systemImage: "desktopcomputer", text: label)
@@ -201,6 +200,7 @@ struct CommandBarView: View {
     }
 
     private func machineLabel(_ machine: T3Machine) -> String {
+        if machine.isChecking { return "\(machine.label) · Checking…" }
         if !machine.isReachable { return "\(machine.label) · Unavailable" }
         if !machine.canLaunch { return "\(machine.label) · Read only" }
         return machine.label
@@ -225,7 +225,9 @@ struct CommandBarView: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        if let notice = store.notice {
+        if let hint = linkedMachineHint {
+            statusHint(hint)
+        } else if let notice = store.notice {
             Label(notice, systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 11))
                 .foregroundStyle(.orange)
@@ -246,17 +248,27 @@ struct CommandBarView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         } else {
-            Text(idleHint)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+            statusHint(idleHint)
         }
     }
 
+    private func statusHint(_ hint: String) -> some View {
+        Text(hint)
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+    }
+
+    private var linkedMachineHint: String? {
+        guard store.host == .t3Code, store.t3EnvironmentID != nil else { return nil }
+        if store.t3Machine?.isChecking == true { return "Checking linked machine…" }
+        if store.t3Machine?.isReachable != true { return "Linked machine unavailable" }
+        return nil
+    }
+
     private var idleHint: String {
-        if store.host == .t3Code, store.t3EnvironmentID != nil {
-            if store.t3Machine?.isReachable != true { return "Linked machine unavailable" }
-            if store.t3Machine?.canLaunch != true { return "This T3 link is read only" }
+        if store.host == .t3Code, store.t3EnvironmentID != nil, store.t3Machine?.canLaunch != true {
+            return "This T3 link is read only"
         }
         switch store.health {
         case .unauthorized: return "Router needs an admin token"

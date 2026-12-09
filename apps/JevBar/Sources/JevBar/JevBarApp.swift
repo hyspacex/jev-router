@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             opener: opener,
             preferences: preferences,
             config: JevBarConfig.load(),
-            loadT3Projects: t3.inventory
+            refreshT3Inventory: t3.refreshInventory
         ))
         panel = CommandPanelController(store: store)
         super.init()

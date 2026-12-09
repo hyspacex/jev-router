@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import JevBarCore
 
-private let environmentJSON = """
-[
+private let linksJSON = """
+{"links":[
   {"environmentId":"air","label":"Harry’s MacBook Air","status":"reachable","access":"full-access","urls":["https://air.example"]},
   {"environmentId":"mini","label":"Mac mini","status":"unreachable","access":"read-only"}
-]
+]}
 """
 
 private let projectJSON = """
@@ -19,14 +19,6 @@ private let projectJSON = """
 
 @Suite("T3 Code linked machines")
 struct T3CodeServiceTests {
-    @Test func parsesEnvironmentList() throws {
-        let machines = try T3CodeService.parseMachines(environmentJSON)
-        #expect(machines.map(\.id) == ["air", "mini"])
-        #expect(machines.map(\.label) == ["Harry’s MacBook Air", "Mac mini"])
-        #expect(machines.map(\.canLaunch) == [true, false])
-        #expect(T3Machine.local.id == nil)
-    }
-
     @Test func parsesActiveProjectsWithoutConfusingPathsAcrossMachines() throws {
         let page = try JSONDecoder().decode(T3CodeService.ProjectPage.self, from: Data(projectJSON.utf8))
         let remote = try #require(page.refs(environmentID: "air").only)
@@ -46,7 +38,12 @@ struct T3CodeServiceTests {
         let home = try fakeHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let runner = cli()
-        let transport = mcp { _, args in
+        let transport = mcp { name, args in
+            if name == "t3_environment_links" {
+                #expect(args.isEmpty)
+                return jsonObject(Data(linksJSON.utf8))
+            }
+            #expect(name == "t3_project_list")
             let id = args["environmentId"] as? String
             #expect(id == nil || id == "air")
             if args["cursor"] as? Int == 100 {
@@ -55,15 +52,43 @@ struct T3CodeServiceTests {
             return jsonObject(Data(projectJSON.utf8))
         }
         let service = T3CodeService(executable: "/bin/t3", runner: runner, transport: transport, home: home)
-        let inventory = await service.inventory()
+        let snapshot = Locked(T3Inventory())
+        await service.refreshInventory { update in snapshot.mutate { $0.apply(update) } }
+        let inventory = snapshot.get()
         #expect(inventory.machines.map(\.id) == [nil, "air", "mini"])
+        #expect(inventory.machines.dropFirst().map(\.label) == ["Harry’s MacBook Air", "Mac mini"])
         #expect(inventory.machines.map(\.isReachable) == [true, true, false])
-        #expect(inventory.projects.map(\.environmentID) == [nil, "air"])
-        #expect(transport.bodies(path: "/mcp").filter { $0["method"] as? String == "tools/call" }.count == 4)
-        let credential = try #require(runner.calls.get().first { $0.arguments.starts(with: ["auth", "session", "issue"]) })
-        #expect(!credential.arguments.contains("orchestration:operate"))
-        #expect(runner.calls.get().last?.arguments.last == "local-credential")
-        #expect(transport.requests.get().last?.method == "DELETE")
+        #expect(inventory.machines.last?.access == "read-only")
+        #expect(Set(inventory.projects.map(\.environmentID)) == [nil, "air"])
+        #expect(transport.bodies(path: "/mcp").filter { $0["method"] as? String == "tools/call" }.count == 5)
+        let credentials = runner.calls.get().filter { $0.arguments.starts(with: ["auth", "session", "issue"]) }
+        #expect(credentials.count == 3)
+        #expect(credentials.allSatisfy { !$0.arguments.contains("orchestration:operate") })
+        let revocations = runner.calls.get().filter { $0.arguments.starts(with: ["auth", "session", "revoke"]) }
+        #expect(revocations.count == 3)
+        #expect(revocations.allSatisfy { $0.arguments.last == "local-credential" })
+        let closed = transport.requests.get().filter { $0.method == "DELETE" }
+        #expect(Set(closed.compactMap { $0.headers["Mcp-Session-Id"] }).count == 3)
+    }
+
+    @Test func aFailedProjectCallKeepsCachedProjectsAndRevokesItsCredential() async throws {
+        let home = try fakeHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let runner = cli()
+        let transport = mcp { name, args in
+            if name == "t3_environment_links" { return jsonObject(Data(linksJSON.utf8)) }
+            if args["environmentId"] as? String == "air" { throw URLError(.timedOut) }
+            return ["projects": []]
+        }
+        let air = T3Machine(environmentId: "air", label: "MacBook Air", status: "unavailable", access: "full-access")
+        let remote = ProjectRef(name: "Router", path: "/air/router", isGitRepo: true, projectID: "remote", environmentID: "air")
+        let service = T3CodeService(executable: "/bin/t3", runner: runner, transport: transport, home: home)
+        let snapshot = Locked(T3Inventory(machines: [.local, air], projects: [remote]))
+        await service.refreshInventory { update in snapshot.mutate { $0.apply(update) } }
+        #expect(snapshot.get().machines.first { $0.id == "air" }?.status == "unavailable")
+        #expect(snapshot.get().projects == [remote])
+        #expect(runner.calls.get().filter { $0.arguments.starts(with: ["auth", "session", "revoke"]) }.count == 3)
+        #expect(transport.requests.get().filter { $0.method == "DELETE" }.count == 3)
     }
 
     @Test func localCLIUsesProjectFolderAndProjectID() {
@@ -166,9 +191,6 @@ struct T3CodeServiceTests {
 
     private func cli() -> FakeRunner {
         FakeRunner { call in
-            if call.arguments.starts(with: ["environment", "list"]) {
-                return ProcessResult(exitCode: 0, stdout: environmentJSON)
-            }
             if call.arguments.starts(with: ["auth", "session", "issue"]) {
                 return ProcessResult(exitCode: 0, stdout: #"{"sessionId":"local-credential","token":"fake-token"}"#)
             }
@@ -177,7 +199,8 @@ struct T3CodeServiceTests {
     }
 
     private func mcp(tool: @escaping @Sendable (String, [String: Any]) throws -> [String: Any]) -> FakeTransport {
-        FakeTransport { request in
+        let sessions = Locked(Set<String>())
+        return FakeTransport { request in
             if request.method == "GET" { return json([:], status: 401) }
             #expect(request.headers["Authorization"] == "Bearer fake-token")
             if request.method == "DELETE" { return json([:]) }
@@ -185,10 +208,13 @@ struct T3CodeServiceTests {
             let id = body["id"] ?? NSNull()
             if body["method"] as? String == "initialize" {
                 var response = json(["id": id, "result": ["protocolVersion": "2025-06-18"]])
-                response.headers["mcp-session-id"] = "mcp-test-session"
+                let session = try #require(id as? String)
+                sessions.mutate { $0.insert(session) }
+                response.headers["mcp-session-id"] = session
                 return response
             }
-            #expect(request.headers["Mcp-Session-Id"] == "mcp-test-session")
+            let session = try #require(request.headers["Mcp-Session-Id"])
+            #expect(sessions.get().contains(session))
             #expect(request.headers["Mcp-Protocol-Version"] == "2025-06-18")
             if body["method"] as? String == "notifications/initialized" { return json([:], status: 202) }
             let params = try #require(body["params"] as? [String: Any])
