@@ -11,18 +11,16 @@ struct ModelsTests {
             mode: .commit,
             idempotencyKey: "launch-019b2e",
             host: .t3Code,
-            stakes: .normal,
             prompt: "Fix the flaky OAuth token refresh race",
             workspace: Workspace(kind: .project, projectID: "proj_jev_router", path: "/Users/hy/Developer/jev-router",
                                  strategy: .worktree, baseRef: "origin/main"),
             hostCatalog: HostCatalog(targets: [catalog.targets[0]])
         )
         let object = jsonObject(try JSONEncoder().encode(request))
-        #expect(Set(object.keys) == ["schema_version", "mode", "idempotency_key", "host", "stakes", "prompt", "workspace", "host_catalog"])
+        #expect(Set(object.keys) == ["schema_version", "mode", "idempotency_key", "host", "prompt", "workspace", "host_catalog"])
         #expect(object["schema_version"] as? String == "1")
         #expect(object["mode"] as? String == "commit")
         #expect(object["host"] as? String == "t3_code")
-        #expect(object["stakes"] as? String == "normal")
         let workspace = try #require(object["workspace"] as? [String: Any])
         #expect(workspace["kind"] as? String == "project")
         #expect(workspace["project_id"] as? String == "proj_jev_router")
@@ -40,16 +38,17 @@ struct ModelsTests {
         #expect(back == request)
     }
 
-    @Test func previewModeAndAllStakesEncode() throws {
-        for stakes in Stakes.allCases {
-            let request = LaunchRequest(mode: .preview, idempotencyKey: "k", host: .omnigent, stakes: stakes, prompt: "p",
-                                        workspace: Workspace(kind: .scratch, path: "/tmp/s", strategy: .root),
-                                        hostCatalog: HostCatalog(targets: []))
-            let object = jsonObject(try JSONEncoder().encode(request))
-            #expect(object["mode"] as? String == "preview")
-            #expect(object["host"] as? String == "omnigent")
-            #expect(object["stakes"] as? String == stakes.rawValue)
-        }
+    @Test func previewModeEncodesWithoutStakes() throws {
+        let request = LaunchRequest(mode: .preview, idempotencyKey: "k", host: .omnigent, prompt: "p",
+                                    workspace: Workspace(kind: .scratch, path: "/tmp/s", strategy: .root),
+                                    hostCatalog: HostCatalog(targets: []))
+        let data = try JSONEncoder().encode(request)
+        let object = jsonObject(data)
+        #expect(object["mode"] as? String == "preview")
+        #expect(object["host"] as? String == "omnigent")
+        // Absent, not null: the router rejects a null stakes value.
+        #expect(!object.keys.contains("stakes"))
+        #expect(!String(decoding: data, as: UTF8.self).contains("stakes"))
     }
 
     @Test func launchResponseDecodesDesignDocExample() throws {
@@ -214,14 +213,25 @@ struct FormatTests {
         #expect(Format.duration(nil) == nil)
     }
 
-    @Test func menuBarOrderIsCodexAntigravityClaude() {
+    @Test func quotaOrderIsCodexAntigravityClaude() {
         let entries = [
             QuotaEntry(id: "claudeAgent", pctUsed: 84),
             QuotaEntry(id: "codex", pctUsed: 38.4),
             QuotaEntry(id: "antigravity", pctUsed: nil),
         ]
-        #expect(Format.menuBarQuota(entries) == "38 · – · 84")
-        #expect(Format.menuBarQuota([]) == "–")
+        #expect(Format.orderedQuota(entries).map(\.id) == ["codex", "antigravity", "claudeAgent"])
+        #expect(Format.orderedQuota([]).isEmpty)
+    }
+
+    @Test func hotQuotaFindsTheFirstWindowRunningHot() {
+        let cool = QuotaEntry(id: "codex", pctUsed: 38, pace: "on_pace")
+        let hotPace = QuotaEntry(id: "claudeAgent", label: "Claude", pctUsed: 70, pace: "hot")
+        let nearlyFull = QuotaEntry(id: "antigravity", pctUsed: 92, pace: "under_pace")
+        #expect(Format.hotQuota([cool]) == nil)
+        #expect(Format.hotQuota([]) == nil)
+        #expect(Format.hotQuota([cool, hotPace])?.id == "claudeAgent")
+        // 92% used counts even when the pace looks fine, and menu bar order picks the first.
+        #expect(Format.hotQuota([hotPace, nearlyFull, cool])?.id == "antigravity")
     }
 
     @Test func disabledQuotaShowsTheSetupHint() throws {
@@ -243,7 +253,9 @@ struct FormatTests {
         #expect(Format.quotaStatus(stale) == "Quota data is stale")
         #expect(Format.quotaStatus(error) == "Couldn’t read quota")
         #expect(Format.quotaStatus(fresh) == nil)
-        #expect(Format.menuBarQuota([fresh, stale, error]) == "0 · – · –")
+        #expect(Format.hotQuota([fresh, stale, error]) == nil)
+        let staleButHot = QuotaEntry(id: "claudeAgent", pctUsed: 97, pace: "hot", enabled: true, status: "stale")
+        #expect(Format.hotQuota([staleButHot]) == nil)
     }
 
     @Test func ago() {
@@ -251,5 +263,15 @@ struct FormatTests {
         #expect(Format.ago(now.addingTimeInterval(-30), now: now) == "now")
         #expect(Format.ago(now.addingTimeInterval(-720), now: now) == "12m ago")
         #expect(Format.ago(now.addingTimeInterval(-7200), now: now) == "2h ago")
+        #expect(Format.ago(nil, now: now) == nil)
+    }
+
+    @Test func age() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        #expect(Format.age(now.addingTimeInterval(-30), now: now) == "now")
+        #expect(Format.age(now.addingTimeInterval(-720), now: now) == "12m")
+        #expect(Format.age(now.addingTimeInterval(-7200), now: now) == "2h")
+        #expect(Format.age(now.addingTimeInterval(-3 * 86400), now: now) == "3d")
+        #expect(Format.age(nil, now: now) == nil)
     }
 }

@@ -26,31 +26,6 @@ public enum HostID: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
-public enum Stakes: String, Codable, Sendable, CaseIterable, Identifiable {
-    case quick
-    case normal
-    case careful
-
-    public var id: String { rawValue }
-
-    public var label: String {
-        switch self {
-        case .quick: return "Quick"
-        case .normal: return "Normal"
-        case .careful: return "Careful"
-        }
-    }
-
-    /// `⌘1`, `⌘2`, `⌘3`.
-    public var shortcutDigit: Int {
-        switch self {
-        case .quick: return 1
-        case .normal: return 2
-        case .careful: return 3
-        }
-    }
-}
-
 public enum Verdict: String, Codable, Sendable {
     case good
     case tooWeak = "too_weak"
@@ -277,7 +252,6 @@ public struct LaunchRequest: Codable, Sendable, Hashable {
     public var mode: LaunchMode
     public var idempotencyKey: String
     public var host: HostID
-    public var stakes: Stakes
     public var prompt: String
     public var workspace: Workspace
     public var hostCatalog: HostCatalog
@@ -287,7 +261,6 @@ public struct LaunchRequest: Codable, Sendable, Hashable {
         mode: LaunchMode,
         idempotencyKey: String,
         host: HostID,
-        stakes: Stakes,
         prompt: String,
         workspace: Workspace,
         hostCatalog: HostCatalog
@@ -296,7 +269,6 @@ public struct LaunchRequest: Codable, Sendable, Hashable {
         self.mode = mode
         self.idempotencyKey = idempotencyKey
         self.host = host
-        self.stakes = stakes
         self.prompt = prompt
         self.workspace = workspace
         self.hostCatalog = hostCatalog
@@ -307,7 +279,6 @@ public struct LaunchRequest: Codable, Sendable, Hashable {
         case mode
         case idempotencyKey = "idempotency_key"
         case host
-        case stakes
         case prompt
         case workspace
         case hostCatalog = "host_catalog"
@@ -744,7 +715,6 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
     public var promptPreview: String?
     public var host: String?
     public var hostThreadID: String?
-    public var stakes: String?
     public var targetKey: String?
     public var harness: String?
     public var model: String?
@@ -765,7 +735,6 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         promptPreview: String? = nil,
         host: String? = nil,
         hostThreadID: String? = nil,
-        stakes: String? = nil,
         targetKey: String? = nil,
         harness: String? = nil,
         model: String? = nil,
@@ -783,7 +752,6 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         self.promptPreview = promptPreview
         self.host = host
         self.hostThreadID = hostThreadID
-        self.stakes = stakes
         self.targetKey = targetKey
         self.harness = harness
         self.model = model
@@ -803,7 +771,6 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         case promptPreview = "prompt_preview"
         case host
         case hostThreadID = "host_thread_id"
-        case stakes
         case targetKey = "target_key"
         case harness
         case model
@@ -832,7 +799,6 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         promptPreview = c.lossy(String.self, .promptPreview)
         host = c.lossy(String.self, .host)
         hostThreadID = c.lossy(String.self, .hostThreadID)
-        stakes = c.lossy(String.self, .stakes)
         // `requested_target` may arrive as the stored JSON object (target_key, harness, model, effort).
         let requested = c.lossy([String: JSONValue].self, .requestedTarget)
         func fromRequested(_ key: String) -> String? {
@@ -859,7 +825,6 @@ public struct RecentDecision: Codable, Sendable, Hashable, Identifiable {
         try c.encodeIfPresent(promptPreview, forKey: .promptPreview)
         try c.encodeIfPresent(host, forKey: .host)
         try c.encodeIfPresent(hostThreadID, forKey: .hostThreadID)
-        try c.encodeIfPresent(stakes, forKey: .stakes)
         try c.encodeIfPresent(targetKey, forKey: .targetKey)
         try c.encodeIfPresent(harness, forKey: .harness)
         try c.encodeIfPresent(model, forKey: .model)

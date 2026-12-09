@@ -316,13 +316,13 @@ class NativeService:
         elif steered:
             summary = f"Selected a qualified alternative in {picked.lane} because of quota pressure."
         else:
-            summary = f"Selected the qualified {picked.lane} target for {req.stakes} stakes."
+            summary = f"Selected the qualified {picked.lane} target."
         decision_id = native_id("ndec") if idem else None
         alternatives = []
         if picked:
             lower = next((c for c in candidates if self.ranks[c.lane] < self.ranks[picked.lane]), None)
             higher = next((c for c in candidates if self.ranks[c.lane] > self.ranks[picked.lane]), None)
-            for alternative, label in ((higher, "Stronger (Careful)"), (lower, "Faster (Quick)")):
+            for alternative, label in ((higher, "Stronger"), (lower, "Faster")):
                 if alternative:
                     alternatives.append({
                         **self._selected(alternative), "label": label,

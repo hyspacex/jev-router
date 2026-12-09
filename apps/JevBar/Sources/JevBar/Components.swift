@@ -47,87 +47,6 @@ enum Palette {
     }
 }
 
-struct QuotaRows: View {
-    let entries: [QuotaEntry]
-    var compact = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 7) {
-            if let hint = Format.quotaSetupHint(entries) {
-                Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
-            } else {
-                ForEach(Format.orderedQuota(entries)) { QuotaRow(entry: $0, compact: compact) }
-            }
-        }
-    }
-}
-
-struct QuotaRow: View {
-    let entry: QuotaEntry
-    var compact = false
-
-    var body: some View {
-        let status = Format.quotaStatus(entry)
-        HStack(spacing: 10) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(entry.picked == true ? Color.accentColor : .clear)
-                    .frame(width: 5, height: 5)
-                Text(entry.displayLabel)
-                    .font(.system(size: 12, weight: entry.picked == true ? .semibold : .regular))
-                    .foregroundStyle(entry.picked == true ? .primary : .secondary)
-                    .lineLimit(1)
-            }
-            .frame(width: compact ? 96 : 112, alignment: .leading)
-
-            if let status {
-                Text(status)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if let used = entry.pctUsed {
-                QuotaBar(fraction: used / 100, color: Palette.pace(entry))
-                    .frame(height: 5)
-
-                Text("\(Int(used.rounded()))%")
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .frame(width: 36, alignment: .trailing)
-
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: compact ? 100 : 150, alignment: .leading)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .help("\(entry.displayLabel) · \(status ?? detail)")
-    }
-
-    private var detail: String {
-        var parts = [entry.paceLevel.label]
-        if let reset = Format.duration(entry.resetsInSec) { parts.append(compact ? reset : "resets \(reset)") }
-        return parts.joined(separator: " · ")
-    }
-}
-
-struct QuotaBar: View {
-    let fraction: Double
-    let color: Color
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                Capsule()
-                    .fill(color.gradient)
-                    .frame(width: max(4, geo.size.width * min(1, max(0, fraction))))
-            }
-        }
-        .animation(.easeOut(duration: 0.25), value: fraction)
-    }
-}
-
 /// `⌘E` style key hint.
 struct Keycap: View {
     let keys: String
@@ -148,66 +67,103 @@ struct Keycap: View {
     }
 }
 
-struct ChipLabel: View {
+/// One step in the command bar breadcrumb: a borderless menu whose label is a small
+/// symbol and a name. A light fill shows on hover so it reads as clickable.
+struct CrumbMenu<Content: View>: View {
     let systemImage: String
     let text: String
+    /// Colors the symbol only, for example purple for Scratch.
     var tint: Color? = nil
+    @ViewBuilder var content: () -> Content
+
+    @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: systemImage)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(tint ?? .secondary)
-                .fixedSize()
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.tertiary)
-                .fixedSize()
+        Menu(content: content) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(tint ?? .secondary)
+                    .fixedSize()
+                Text(text)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(isHovering ? 0.06 : 0)))
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5.5)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07)))
-        .contentShape(Capsule())
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { isHovering = $0 }
     }
 }
 
-/// `Quick | Normal | Careful` pills.
-struct StakesPicker: View {
-    let selection: Stakes
-    let onSelect: (Stakes) -> Void
-    @Namespace private var namespace
+/// A small capsule for one fact, such as a score or the routing rule.
+struct FactChip<Content: View>: View {
+    @ViewBuilder var content: () -> Content
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Stakes.allCases) { stakes in
-                Button { onSelect(stakes) } label: {
-                    Text(stakes.label)
-                        .font(.system(size: 12, weight: selection == stakes ? .semibold : .regular))
-                        .foregroundStyle(selection == stakes ? .primary : .secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background {
-                            if selection == stakes {
-                                Capsule()
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.9))
-                                    .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
-                                    .matchedGeometryEffect(id: "pill", in: namespace)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("\(stakes.label) (⌘\(stakes.shortcutDigit))")
+        content()
+            .font(.system(size: 11).monospacedDigit())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(Color.primary.opacity(0.05)))
+    }
+}
+
+/// Lays children out left to right and wraps to a new line when a row is full.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
             }
+            y += row.height + lineSpacing
         }
-        .padding(2)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
-        .animation(.spring(response: 0.25, dampingFraction: 0.85), value: selection)
+    }
+
+    private struct Row {
+        var indices: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var row = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = row.indices.isEmpty ? size.width : row.width + spacing + size.width
+            if needed > width, !row.indices.isEmpty {
+                rows.append(row)
+                row = Row()
+            }
+            row.width = row.indices.isEmpty ? size.width : row.width + spacing + size.width
+            row.height = max(row.height, size.height)
+            row.indices.append(index)
+        }
+        if !row.indices.isEmpty { rows.append(row) }
+        return rows
     }
 }
 

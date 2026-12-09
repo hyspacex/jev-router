@@ -10,7 +10,7 @@ struct JevBarApp: App {
         MenuBarExtra {
             MenuBarView(store: delegate.store, openCommandBar: { delegate.panel.show() })
         } label: {
-            QuotaBadgeView(store: delegate.store)
+            MenuBarIcon(store: delegate.store)
         }
         .menuBarExtraStyle(.window)
     }

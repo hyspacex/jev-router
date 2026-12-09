@@ -14,13 +14,13 @@ struct CommandBarView: View {
             // Hangs below the card so the prompt and the routing reason stay visible.
             if ui.isOverrideOpen {
                 OverrideList(store: store, ui: ui)
-                    .padding(.trailing, 12)
                     .transition(.opacity.combined(with: .offset(y: -6)))
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 8)
+        .frame(width: CommandPanelController.cardWidth)
+        .padding(.horizontal, CommandPanelController.shadowMargin)
+        .padding(.top, 12)
         .frame(width: CommandPanelController.size.width, height: CommandPanelController.size.height, alignment: .top)
         .onChange(of: ui.focusToken) { promptFocused = true }
         .onAppear { promptFocused = true }
@@ -28,8 +28,8 @@ struct CommandBarView: View {
 
     private var card: some View {
         VStack(spacing: 0) {
-            promptArea
-            chipsRow
+            promptRow
+            contextRow
             if store.isPreviewOpen {
                 Divider().opacity(0.5)
                 GlassBoxPreview(store: store)
@@ -48,15 +48,15 @@ struct CommandBarView: View {
 
     // MARK: Prompt
 
-    private var promptArea: some View {
+    private var promptRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: "diamond.fill")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Color.accentColor.gradient)
                 .offset(y: -1)
             TextField(placeholder, text: $store.prompt, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 20))
+                .font(.system(size: 21))
                 .lineLimit(1...7)
                 .focused($promptFocused)
                 .disabled(store.isLaunching)
@@ -64,9 +64,9 @@ struct CommandBarView: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 17)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 10)
     }
 
     private var placeholder: String {
@@ -78,51 +78,103 @@ struct CommandBarView: View {
         }
     }
 
-    // MARK: Chips
+    // MARK: Context row
 
-    private var chipsRow: some View {
+    /// Where the thread runs on the left, what the router picked on the right.
+    private var contextRow: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                workspaceControls.fixedSize(horizontal: true, vertical: false)
+                breadcrumb.fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 0)
-                stakesPicker
+                RoutingPickButton(store: store)
             }
-            VStack(alignment: .trailing, spacing: 10) {
-                workspaceControls.frame(maxWidth: .infinity, alignment: .leading)
-                stakesPicker
+            VStack(alignment: .trailing, spacing: 8) {
+                breadcrumb.frame(maxWidth: .infinity, alignment: .leading)
+                RoutingPickButton(store: store)
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
         .padding(.bottom, 14)
         .disabled(store.isLaunching)
     }
 
-    private var workspaceControls: some View {
-        HStack(spacing: 12) {
-            hostChip
-            if store.host == .t3Code { machineChip }
-            workspaceChip
+    /// host › machine (T3 only) › workspace. Pulled left by the crumb padding so
+    /// the first symbol lines up with the diamond above.
+    private var breadcrumb: some View {
+        HStack(spacing: 1) {
+            hostMenu.fixedSize()
+            if store.host == .t3Code {
+                crumbSeparator
+                machineMenu
+            }
+            crumbSeparator
+            workspaceMenu
             if case .newProject(let name) = store.workspace {
-                TextField("project-name", text: Binding(get: { name }, set: { store.setNewProjectName($0) }))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(width: 150)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Capsule().strokeBorder(Color.accentColor.opacity(0.5)))
+                newProjectField(name)
             }
         }
+        .padding(.leading, -6)
     }
 
-    private var stakesPicker: some View {
-        StakesPicker(selection: store.stakes) { store.setStakes($0) }
-            .fixedSize()
+    private var crumbSeparator: some View {
+        Image(systemName: "chevron.compact.right")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
     }
 
-    private var workspaceChip: some View {
+    private func newProjectField(_ name: String) -> some View {
+        TextField("project-name", text: Binding(get: { name }, set: { store.setNewProjectName($0) }))
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, design: .monospaced))
+            .frame(width: 140)
+            .padding(.vertical, 2)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.accentColor.opacity(0.6)).frame(height: 1)
+            }
+            .padding(.leading, 6)
+    }
+
+    private var hostMenu: some View {
+        CrumbMenu(systemImage: store.host.symbol, text: store.host.label) {
+            ForEach(HostID.allCases) { host in
+                Button {
+                    store.setHost(host)
+                } label: {
+                    Label(host.label, systemImage: store.host == host ? "checkmark" : host.symbol)
+                }
+            }
+        }
+        .help("Where the thread runs (remembered per project)")
+    }
+
+    private var machineMenu: some View {
+        let label = store.t3Machine.map(machineLabel) ?? "Linked machine · Unavailable"
+        return CrumbMenu(systemImage: "desktopcomputer", text: label) {
+            ForEach(store.t3Machines) { machine in
+                Button {
+                    store.selectT3Machine(machine.id)
+                } label: {
+                    Label(machineLabel(machine), systemImage: machine.id == store.t3EnvironmentID ? "checkmark" : "desktopcomputer")
+                }
+            }
+        }
+        .help(label)
+        .accessibilityLabel("T3 Code machine")
+    }
+
+    private func machineLabel(_ machine: T3Machine) -> String {
+        if machine.isChecking { return "\(machine.label) · Checking…" }
+        if !machine.isReachable { return "\(machine.label) · Unavailable" }
+        if !machine.canLaunch { return "\(machine.label) · Read only" }
+        return machine.label
+    }
+
+    private var workspaceMenu: some View {
         let registered = store.registeredProjects
         let folders = store.otherFolders
-        return Menu {
+        return CrumbMenu(systemImage: workspaceSymbol, text: store.workspace.label,
+                         tint: store.workspace == .scratch ? .purple : nil) {
             if !registered.isEmpty {
                 Section("Projects") { projectButtons(registered) }
             }
@@ -136,13 +188,7 @@ struct CommandBarView: View {
             } else if registered.isEmpty {
                 Text("No projects on this machine")
             }
-        } label: {
-            ChipLabel(systemImage: workspaceSymbol, text: store.workspace.label,
-                      tint: store.workspace == .scratch ? .purple : nil)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .help(store.workspace.label)
     }
 
@@ -160,52 +206,6 @@ struct CommandBarView: View {
         }
     }
 
-    private var hostChip: some View {
-        Menu {
-            ForEach(HostID.allCases) { host in
-                Button {
-                    store.setHost(host)
-                } label: {
-                    Label(host.label, systemImage: store.host == host ? "checkmark" : host.symbol)
-                }
-            }
-        } label: {
-            ChipLabel(systemImage: store.host.symbol, text: store.host.label)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Where the thread runs (remembered per project)")
-    }
-
-    private var machineChip: some View {
-        let label = store.t3Machine.map(machineLabel) ?? "Linked machine · Unavailable"
-        return Menu {
-            ForEach(store.t3Machines) { machine in
-                Button {
-                    store.selectT3Machine(machine.id)
-                } label: {
-                    Label(machineLabel(machine), systemImage: machine.id == store.t3EnvironmentID ? "checkmark" : "desktopcomputer")
-                }
-            }
-        } label: {
-            ChipLabel(systemImage: "desktopcomputer", text: label)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .help(label)
-        .accessibilityLabel("T3 Code machine")
-    }
-
-    private func machineLabel(_ machine: T3Machine) -> String {
-        if machine.isChecking { return "\(machine.label) · Checking…" }
-        if !machine.isReachable { return "\(machine.label) · Unavailable" }
-        if !machine.canLaunch { return "\(machine.label) · Read only" }
-        return machine.label
-    }
-
     // MARK: Footer
 
     private var footer: some View {
@@ -214,9 +214,7 @@ struct CommandBarView: View {
             Spacer(minLength: 8)
             Keycap(keys: "↵", label: "Launch")
             Keycap(keys: "⇥", label: store.isPreviewOpen ? "Hide" : "Why")
-            Keycap(keys: "⌘1–3", label: "Stakes")
             Keycap(keys: "⌘E", label: "Override")
-            if store.allowsLocalWorkspaces { Keycap(keys: "⌘N", label: "New") }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -242,11 +240,6 @@ struct CommandBarView: View {
             Text(store.preview.response?.cacheHit == true ? "Decided in \(ms) ms · cached" : "Decided in \(ms) ms")
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.tertiary)
-        } else if !store.isPreviewOpen, let binding = store.effectiveBinding {
-            Text(AppStore.describe(binding))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
         } else {
             statusHint(idleHint)
         }
@@ -278,14 +271,51 @@ struct CommandBarView: View {
     }
 }
 
+/// The router's pick, or the override, as a quiet capsule. Clicking it opens or
+/// closes the preview, the same as ⇥.
+struct RoutingPickButton: View {
+    let store: AppStore
+    @State private var isHovering = false
+
+    var body: some View {
+        let binding = store.override?.binding ?? store.effectiveBinding
+        let overridden = store.override != nil
+        let text = binding.map(AppStore.describe) ?? "Auto"
+        Button { store.togglePreview() } label: {
+            HStack(spacing: 6) {
+                if store.preview == .loading {
+                    ProgressView().controlSize(.mini).frame(width: 11, height: 11)
+                } else {
+                    Image(systemName: overridden ? "hand.point.up.left.fill" : "sparkle")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .frame(width: 11, height: 11)
+                }
+                Text(text)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(overridden ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Color.primary.opacity(isHovering ? 0.09 : 0.05)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovering = $0 }
+        .help(store.isPreviewOpen ? "Hide why (⇥)" : "Why this pick (⇥)")
+        .accessibilityLabel(overridden ? "Override: \(text)" : "Routing pick: \(text)")
+    }
+}
+
 // MARK: - Glass box
 
-/// What the router would pick and why, with the quota bars that drove it.
+/// What the router would pick and why, with the quota that drove it.
 struct GlassBoxPreview: View {
     let store: AppStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             switch store.preview {
             case .idle:
                 hint("Type a task to see where it would go.")
@@ -300,13 +330,22 @@ struct GlassBoxPreview: View {
             case .ready(let response):
                 decision(response)
             }
-            if !store.quota.isEmpty {
-                QuotaRows(entries: store.quota).padding(.top, 2)
+            quotaStrip
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var quotaStrip: some View {
+        if let hint = Format.quotaSetupHint(store.quota) {
+            Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
+        } else if !store.quota.isEmpty {
+            HStack(spacing: 16) {
+                ForEach(Format.orderedQuota(store.quota)) { QuotaGauge(entry: $0, size: .mini) }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func hint(_ text: String, warning: Bool = false) -> some View {
@@ -320,19 +359,12 @@ struct GlassBoxPreview: View {
     private func decision(_ r: LaunchResponse) -> some View {
         let binding = store.override?.binding ?? store.effectiveBinding
         VStack(alignment: .leading, spacing: 6) {
+            Text(store.override == nil ? "Routed to" : "Overridden to")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(store.override == nil ? "ROUTED TO" : "OVERRIDDEN TO")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                if let lane = r.explanation?.lane { tag(lane, symbol: "road.lanes") }
-                if let rule = r.explanation?.rule { tag(rule, symbol: "list.bullet.rectangle") }
-                if r.cacheHit == true { tag("cached", symbol: "bolt.fill") }
-            }
-            HStack(spacing: 8) {
                 Text(binding.map(AppStore.describe) ?? [r.selected.harness, r.selected.model, r.selected.effort].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                 if r.adaptiveEffort?.enabled == true {
                     Text("adaptive effort")
                         .font(.system(size: 10, weight: .medium))
@@ -347,20 +379,29 @@ struct GlassBoxPreview: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 10) {
-                ForEach(scoreItems(r), id: \.0) { key, value in
-                    HStack(spacing: 3) {
+            facts(r).padding(.top, 4)
+            if r.explanation?.quotaSteered == true {
+                Label("quota-steered away from \(TargetName.display(r.explanation?.intendedTarget) ?? "the first choice")", systemImage: "arrow.triangle.swap")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// Scores first, then lane, rule and cache, as one wrapping row of chips.
+    private func facts(_ r: LaunchResponse) -> some View {
+        FlowLayout(spacing: 6, lineSpacing: 6) {
+            ForEach(scoreItems(r), id: \.0) { key, value in
+                FactChip {
+                    HStack(spacing: 4) {
                         Text(key).foregroundStyle(.tertiary)
                         Text(value).foregroundStyle(.secondary)
                     }
-                    .font(.system(size: 11).monospacedDigit())
-                }
-                if r.explanation?.quotaSteered == true {
-                    Label("quota-steered away from \(TargetName.display(r.explanation?.intendedTarget) ?? "the first choice")", systemImage: "arrow.triangle.swap")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
                 }
             }
+            if let lane = r.explanation?.lane { tag(lane, symbol: "road.lanes") }
+            if let rule = r.explanation?.rule { tag(rule, symbol: "list.bullet.rectangle") }
+            if r.cacheHit == true { tag("cached", symbol: "bolt.fill") }
         }
     }
 
@@ -374,10 +415,11 @@ struct GlassBoxPreview: View {
     }
 
     private func tag(_ text: String, symbol: String) -> some View {
-        Label(text, systemImage: symbol)
-            .font(.system(size: 10.5, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .labelStyle(.titleAndIcon)
+        FactChip {
+            Label(text, systemImage: symbol)
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -424,17 +466,17 @@ struct OverrideList: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
         }
-        .frame(width: 360)
-        .background(VisualEffectBackground(material: .menu, cornerRadius: 12))
+        // Half the card, aligned to its right edge under the routing pick.
+        .frame(width: CommandPanelController.cardWidth / 2)
+        .background(VisualEffectBackground(material: .popover, cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
         .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
     }
 
     private func section(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(.system(size: 9.5, weight: .semibold))
-            .tracking(0.5)
+        Text(title)
+            .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.tertiary)
             .padding(.horizontal, 8)
             .padding(.top, 8)
@@ -467,7 +509,7 @@ struct OverrideList: View {
             .foregroundStyle(highlighted ? .white : .primary)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 6).fill(highlighted ? Color.accentColor : .clear))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(highlighted ? Color.accentColor : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

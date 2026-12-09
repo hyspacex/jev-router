@@ -38,7 +38,7 @@ The bundle is ad-hoc signed, so macOS asks again for Keychain access after each 
 2. Give JevBar the admin token (the value of the environment variable named by `settings.admin_token_env` in the router's config). Either open the menu bar popover → gear → **Admin token** → **Save to Keychain**, or export `JEV_ROUTER_ADMIN_TOKEN` before launching. The Keychain item (service `jev-router`, account `admin-token`) wins over the environment variable.
 3. To use a router other than `http://127.0.0.1:8318`, set it in the same settings panel or export `JEV_ROUTER_URL`. The saved setting wins.
 
-The pill in the popover header says **Router online**, **Token needed** (401/403) or **Router offline**.
+The popover header says **Online**, **Token needed** (401/403) or **Offline**. When the router is offline or needs the token, a banner under the header says what to do.
 
 The Command Bar preview and menu bar popover show a setup hint when subscription quota is off. To turn it on locally, set `codexbar.enabled: true` in a copy of `router.yaml` and start the router with `JEV_ROUTER_CONFIG` pointing to that copy. The views label unknown, stale, and failed reads in place of the usage bar.
 
@@ -50,30 +50,51 @@ The Command Bar preview and menu bar popover show a setup hint when subscription
 | `↵` | Route, launch, focus the thread, close |
 | `⇧↵` or `⌥↵` | New line in the prompt |
 | `⇥` | Open or close the routing preview ("why") |
-| `⌘1` `⌘2` `⌘3` | Quick, Normal, Careful |
 | `⌘E` | Override the pick (alternatives first, then every catalog target and effort) |
 | `⌘N` | Cycle project → New project → Scratch |
 | `⌘R` | Refresh the preview |
 | `esc` | Close the override list, then the bar |
 
-Launch-first: pressing `↵` right away commits `/router/native/launch` (`mode: "commit"`), starts the thread, posts `/router/native/receipt`, and closes the panel. Pausing for 400 ms sends `mode: "preview"` (no database write) and opens the preview with the chosen target, the router's plain-English reason, scores, and pace bars for Codex, Antigravity and Claude Max. Stakes switches refresh the preview at once because the router reuses its cached Jev scores.
+The bar has three parts:
+
+- The prompt.
+- A context row. On the left is where the thread runs: host › machine (T3 Code only) › project. Each part is a menu. On the right is the routing pick, such as `Codex · gpt-6.2-sol · high`, or `Auto` before the router has answered. It turns accent-colored with a hand icon when you override it. Click it to open or close the preview, the same as `⇥`.
+- A footer with the status line and key hints.
+
+There is no stakes choice. JevBar leaves `stakes` out of the launch request, so the router uses its `normal` policy: Jev scores the prompt and the router picks.
+
+Launch-first: pressing `↵` right away commits `/router/native/launch` (`mode: "commit"`), starts the thread, posts `/router/native/receipt`, and closes the panel. Pausing for 400 ms sends `mode: "preview"` (no database write) and opens the preview with the chosen target, the router's plain-English reason, score chips, and a quota ring each for Codex, Antigravity and Claude Max.
 
 Fail-open: if the router is down or slow (1.8 s client timeout), JevBar still launches with the host's default model and shows a notice. If the host launch fails, the draft stays in the bar, a `failed` receipt is posted, and pressing `↵` again retries with the same `idempotency_key`, so the router returns the same decision instead of a second one.
 
 Workspaces:
 
-- **Project**: git repos one level under `~/Developer`, `~/Projects` and `~/Code`, ranked by the frontmost window title (only if Accessibility access was already granted; JevBar never asks for it), then projects you launched into recently, then recent git activity. Git repos default to **New worktree** based on `origin/HEAD` (or `HEAD`); click the chip to run in the project folder.
+- **Project**: git repos one level under `~/Developer`, `~/Projects` and `~/Code`, ranked by the frontmost window title (only if Accessibility access was already granted; JevBar never asks for it), then projects you launched into recently, then recent git activity. The thread runs in the project folder.
 - **New project**: type a name; JevBar creates `~/Developer/<slug>`, runs `git init -b main`, registers it with `t3 project add`, then starts the thread.
 - **Scratch**: one shared sandbox at `~/Developer/Scratch`, created and registered on first use.
 
-The host chip (T3 Code or Omnigent) is remembered per project.
+The host (T3 Code or Omnigent) is remembered per project.
 
 ## Menu bar
 
-- Title: `◆ 38 · 14 · 84`, percent used for Codex, Antigravity and Claude. The diamond is half-filled when any window runs hot and hollow when the router is unreachable.
-- Pace bars with pace and reset time, polled from `GET /router/native/status` every 30 s.
-- At most one weekly nudge. **Preview rule change** opens `/dashboard#rules?proposal=<id>` (or the proposal's `preview_url`). Nothing changes until you apply it in the dashboard.
-- Recent threads: click to focus, `👍` for good fit, `↑` for too weak. Right-click for **Too strong** and **Escalate to a stronger model** (calls `/router/native/escalate`, starts the returned target in the same project with the handoff prompt, and posts a receipt for the new thread).
+The menu bar shows one diamond, no text. It is a template glyph, so it follows the menu bar's light, dark and tinted looks.
+
+- Filled: all is well.
+- Half filled: a subscription is running hot (hot pace, or 92% or more used). Stale or unreadable quota never counts.
+- Hollow: the router is offline or needs the admin token.
+
+VoiceOver reads the reason, for example "JevBar, router offline" or "JevBar, Claude Max running hot".
+
+Click the diamond for the popover. From top to bottom:
+
+- Header: router health as a small dot and one word (**Online**, **Connecting**, **Token needed**, **Offline**) and a refresh button. Hover it to see when the status last updated.
+- Problem banner, only when something needs you. Offline shows the router address and **Retry**. Token needed shows **Add token**, which opens settings.
+- **Start a task…** opens the command bar, same as `⌥Space`.
+- One ring per subscription (Codex, Antigravity, Claude) with percent used, colored by pace, and the reset time below. Status is polled from `GET /router/native/status` every 30 s. When quota is off, a setup hint shows instead.
+- At most one weekly nudge. **Preview** opens `/dashboard#rules?proposal=<id>` (or the proposal's `preview_url`). Nothing changes until you apply it in the dashboard.
+- The last notice from JevBar, if any, on one orange line. Hover it for the full text.
+- Recent: the last five threads. The icon shows the host, the subtitle shows harness, model, effort and the linked machine. Click a row to focus the thread. Hover a row to swap its age for `👍` (good fit) and `↑` (too weak). A verdict you already sent stays visible. Right-click for **Too strong** and **Escalate to a stronger model** (calls `/router/native/escalate`, starts the returned target in the same project with the handoff prompt, and posts a receipt for the new thread).
+- Footer: **Dashboard**, the settings gear (router URL and admin token) and quit.
 
 ## How launches reach the hosts
 
@@ -126,14 +147,14 @@ Sources/JevBarCore/
   HostLauncher.swift          T3CodeLauncher, OmnigentLauncher
   ContextDetector.swift       project scan, ranking, window-title matching, base ref
   Config.swift                defaults, config.json, preferences store
-  Formatting.swift            durations, menu bar text
+  Formatting.swift            durations, ages, quota order and hot check
   AppStore.swift              @MainActor @Observable state: preview, commit, override, feedback, escalate
 Sources/JevBar/
   JevBarApp.swift             MenuBarExtra + app delegate + ⌥Space
   FloatingPanel.swift         non-activating NSPanel, placement, keyboard routing
-  CommandBarView.swift        prompt, chips, stakes, preview, override list
-  MenuBarView.swift           pace bars, nudge card, recent threads, settings
-  Components.swift            vibrancy background, quota bars, chips, keycaps
+  CommandBarView.swift        prompt, breadcrumb, routing pick, preview, override list
+  MenuBarView.swift           menu bar icon, quota rings, nudge card, recent threads, settings
+  Components.swift            vibrancy background, quota bars, breadcrumb menus, chips, keycaps
   SystemServices.swift        NSWorkspace opener, frontmost window hint, Carbon hot key
 ```
 
@@ -142,5 +163,5 @@ Sources/JevBar/
 §4.5 lists what `GET /router/native/status` contains but not every field name. The fields below match what `src/jev_router/native.py` returns today. JevBar decodes each list item on its own and skips items it cannot read, so one odd row never blanks the menu. It reads:
 
 - `quota_snapshot[]`: same shape as in the launch response.
-- `recent_decisions[]`: `decision_id` (required), `created_at` (epoch seconds or ISO 8601), `title` or `prompt_preview`, `host`, `host_thread_id`, `stakes`, `target_key`/`harness`/`model`/`effort` (or a `requested_target` object with those keys), `launch_status`, `feedback` or `verdict`, `overridden` (bool or 0/1), `focus_url` or `deep_link`, `workspace_path` or `workspace_hint`.
+- `recent_decisions[]`: `decision_id` (required), `created_at` (epoch seconds or ISO 8601), `title` or `prompt_preview`, `host`, `host_thread_id`, `target_key`/`harness`/`model`/`effort` (or a `requested_target` object with those keys), `launch_status`, `feedback` or `verdict`, `overridden` (bool or 0/1), `focus_url` or `deep_link`, `workspace_path` or `workspace_hint`.
 - `pending_proposals[]`: `proposal_id` or `id`, `headline`, `evidence_counts` or `evidence`, optional `preview_url`.

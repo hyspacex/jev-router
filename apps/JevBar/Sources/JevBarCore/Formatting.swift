@@ -14,12 +14,18 @@ public enum Format {
 
     /// `now`, `12m ago`, `3h ago`, `2d ago`.
     public static func ago(_ date: Date?, now: Date = Date()) -> String? {
+        guard let age = age(date, now: now) else { return nil }
+        return age == "now" ? age : "\(age) ago"
+    }
+
+    /// `now`, `12m`, `3h`, `2d`. The short form for tight spaces such as a row's trailing edge.
+    public static func age(_ date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
         let s = Int(now.timeIntervalSince(date))
         if s < 60 { return "now" }
-        if s < 3600 { return "\(s / 60)m ago" }
-        if s < 86400 { return "\(s / 3600)h ago" }
-        return "\(s / 86400)d ago"
+        if s < 3600 { return "\(s / 60)m" }
+        if s < 86400 { return "\(s / 3600)h" }
+        return "\(s / 86400)d"
     }
 
     /// Codex, Antigravity, Claude first, so the menu bar reads the same every time.
@@ -53,12 +59,13 @@ public enum Format {
         }
     }
 
-    /// Menu bar text: `38 · 14 · 84` (percent of each window used).
-    public static func menuBarQuota(_ entries: [QuotaEntry]) -> String {
-        let parts = orderedQuota(entries).prefix(3).map { entry in
-            guard quotaStatus(entry) == nil, let used = entry.pctUsed else { return "–" }
-            return String(Int(used.rounded()))
+    /// The first subscription that is running hot (hot pace, or 92% or more used), in
+    /// menu bar order. Stale, unknown or unreadable readings never count, so old numbers
+    /// don't raise an alarm.
+    public static func hotQuota(_ entries: [QuotaEntry]) -> QuotaEntry? {
+        orderedQuota(entries).first { entry in
+            guard quotaStatus(entry) == nil else { return false }
+            return entry.paceLevel == .hot || (entry.pctUsed ?? 0) >= 92
         }
-        return parts.isEmpty ? "–" : parts.joined(separator: " · ")
     }
 }

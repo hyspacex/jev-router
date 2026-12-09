@@ -73,7 +73,7 @@ struct AppStoreTests {
         let previews = h.bodies("launch")
         #expect(previews.count == 1)
         #expect(previews[0]["mode"] as? String == "preview")
-        #expect(previews[0]["stakes"] as? String == "normal")
+        #expect(!previews[0].keys.contains("stakes"))
         #expect(previews[0]["host"] as? String == "t3_code")
         #expect((previews[0]["idempotency_key"] as? String)?.hasPrefix("preview-") == true)
         #expect((previews[0]["workspace"] as? [String: Any])?["strategy"] as? String == "root")
@@ -89,15 +89,6 @@ struct AppStoreTests {
         await h.typeAndPause("   ")
         #expect(h.bodies("launch").isEmpty)
         #expect(h.store.preview == .idle)
-    }
-
-    @Test func stakesSwitchRefreshesImmediately() async throws {
-        let h = Harness()
-        await h.typeAndPause("Refactor the quota monitor")
-        h.store.setStakes(.careful)
-        await h.store.waitForPreview()
-        let previews = h.bodies("launch")
-        #expect(previews.map { $0["stakes"] as? String } == ["normal", "careful"])
     }
 
     @Test func enterCommitsLaunchesReceiptsAndCloses() async throws {
@@ -273,7 +264,8 @@ struct AppStoreTests {
         #expect(h.store.health == .online)
         #expect(h.store.status.recentDecisions.count == 1)
         #expect(h.store.feedbackSent["old"] == .good)
-        #expect(Format.menuBarQuota(h.store.quota) == "40")
+        #expect(h.store.quota.map(\.pctUsed) == [40])
+        #expect(Format.hotQuota(h.store.quota) == nil)
 
         await h.store.sendFeedback("old", .tooWeak)
         #expect(h.store.feedbackSent["old"] == .tooWeak)

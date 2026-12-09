@@ -95,7 +95,6 @@ public final class AppStore {
     public var prompt: String = "" {
         didSet { if prompt != oldValue { draftChanged(debounce: true) } }
     }
-    public private(set) var stakes: Stakes = .normal
     public private(set) var host: HostID = .t3Code
     public private(set) var workspace: WorkspaceChoice = .scratch
     public private(set) var t3EnvironmentID: String?
@@ -347,14 +346,6 @@ public final class AppStore {
         if !isLaunching, case .newProject = workspace { workspace = .newProject(name: name); resetDraftKey() }
     }
 
-    public func setStakes(_ newValue: Stakes) {
-        guard !isLaunching, newValue != stakes else { return }
-        stakes = newValue
-        override = nil
-        // Stakes switches are instant: the router reuses cached Jev scores.
-        draftChanged(debounce: false)
-    }
-
     public func setHost(_ newValue: HostID) {
         guard !isLaunching, newValue != host else { return }
         host = newValue
@@ -495,7 +486,7 @@ public final class AppStore {
         }
 
         if decision?.fallback == "manual", override == nil {
-            notice = "No qualified target for these stakes."
+            notice = "No qualified target for this task."
         }
         let routed = decision.flatMap { binding(for: $0.selected) }
         let chosen = override?.binding ?? routed
@@ -702,7 +693,6 @@ public final class AppStore {
             mode: mode,
             idempotencyKey: mode == .commit ? draftKey : "preview-\(draftKey)",
             host: host,
-            stakes: stakes,
             prompt: text,
             workspace: workspaceDTO(path: path),
             hostCatalog: catalog

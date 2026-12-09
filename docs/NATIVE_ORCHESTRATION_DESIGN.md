@@ -415,7 +415,7 @@ JevBar.app (SwiftUI, macOS 14+)
 ├── JevBarApp.swift              # MenuBarExtra + global hotkey (⌥Space via Carbon/KeyboardShortcuts)
 ├── CommandBar/
 │   ├── FloatingPanel.swift      # Non-activating NSPanel, centered, escapes on Esc/blur, <50ms open
-│   ├── CommandBarView.swift     # Prompt field, Project/Worktree/Host chips, Stakes (⌘1–3), Live Preview
+│   ├── CommandBarView.swift     # Prompt field, Host › Machine › Project breadcrumb, routing pick, Live Preview
 │   └── ContextDetector.swift    # Active-window project guess (T3 Code / Terminal / Cursor / Finder)
 ├── MenuBar/
 │   ├── MenuBarView.swift        # CodexBar pace strips, Recent threads, Weekly Nudge card
@@ -431,8 +431,8 @@ JevBar.app (SwiftUI, macOS 14+)
 
 1. **Launch-first, inspect-on-pause:**
    - Press `⌥Space` → type prompt → press `↵` immediately: `JevBar` commits `/router/native/launch`, dispatches the native thread in T3 Code or Omnigent, focuses the window, and closes the panel. Total friction: one hotkey, one prompt, one Enter.
-   - Pause for ~400ms (or press `Tab`): the glass-box preview drawer slides open showing chosen `harness · model · effort`, plain-English *why*, and live CodexBar pace bars.
-   - Press `⌘1 / ⌘2 / ⌘3` to switch `Quick / Normal / Careful`—preview updates instantaneously from cached Jev scores (no second Jev call needed for stakes changes!).
+   - Pause for ~400ms (or press `Tab`): the glass-box preview drawer slides open showing chosen `harness · model · effort`, plain-English *why*, and live CodexBar quota rings. The routing pick also sits in the context row; clicking it opens the same drawer.
+   - There is no stakes picker. JevBar omits `stakes`, so the router uses `normal`: Jev scores the prompt and the router picks.
    - Press `⌘E` to override with any alternative or raw target from `host_catalog` (recorded cleanly as an override signal).
 2. **All three developer journeys in one surface:**
    - **Start a task:** Active repo auto-selected, `New worktree` defaulted for git repos.
@@ -581,7 +581,7 @@ Before turning on downward effort changes (`high → low`) for any native harnes
 
 ### Milestone 2 (Weeks 2–4): `JevBar` SwiftUI App MVP → Daily Dogfooding
 - **Deliverables:**
-  - Build `JevBar.app`: `⌥Space` floating `NSPanel` Command Bar (prompt, active-project detection, worktree/Scratch/New Project, `Quick | Normal | Careful`, launch-first + pause-to-preview, `⌘E` override) + `MenuBarExtra` (live CodexBar pace + recent threads + 1-click feedback).
+  - Build `JevBar.app`: `⌥Space` floating `NSPanel` Command Bar (prompt, active-project detection, worktree/Scratch/New Project, launch-first + pause-to-preview, `⌘E` override) + `MenuBarExtra` (live CodexBar pace + recent threads + 1-click feedback).
 - **Go/No-Go Gate (critical):** **1 full week of real daily work (≥20 starts)** using `JevBar → T3 Code`.
   - Pass criteria: ≥80% of starts need zero manual model-picker edits, p95 routing overhead <2s, zero duplicate threads.
   - If you still reach for the manual picker, inspect recorded overrides and fix policy/UX before expanding scope.

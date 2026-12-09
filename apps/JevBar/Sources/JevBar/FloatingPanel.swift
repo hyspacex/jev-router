@@ -62,7 +62,10 @@ final class PanelUIState {
 
 @MainActor
 final class CommandPanelController {
-    static let size = NSSize(width: 760, height: 720)
+    /// The visible card. The window is wider so the card's shadow is not clipped.
+    static let cardWidth: CGFloat = 680
+    static let shadowMargin: CGFloat = 28
+    static let size = NSSize(width: cardWidth + shadowMargin * 2, height: 720)
 
     let store: AppStore
     let ui = PanelUIState()
@@ -121,9 +124,6 @@ final class CommandPanelController {
 
         if command, let chars = event.charactersIgnoringModifiers?.lowercased() {
             switch chars {
-            case "1": store.setStakes(.quick); return true
-            case "2": store.setStakes(.normal); return true
-            case "3": store.setStakes(.careful); return true
             case "e": toggleOverride(); return true
             case "n": store.cycleNewWorkspace(); return true
             case "r": Task { await store.refreshPreview() }; return true

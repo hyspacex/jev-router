@@ -48,7 +48,7 @@ struct RouterClientTests {
         let client = RouterClient(baseURL: URL(string: "http://127.0.0.1:9999")!, transport: transport,
                                   tokens: TokenResolver(store: secrets, environment: [:]))
 
-        let launch = try await client.launch(LaunchRequest(mode: .preview, idempotencyKey: "k", host: .t3Code, stakes: .quick,
+        let launch = try await client.launch(LaunchRequest(mode: .preview, idempotencyKey: "k", host: .t3Code,
                                                            prompt: "p", workspace: Workspace(kind: .scratch),
                                                            hostCatalog: HostCatalog(targets: [])))
         #expect(launch.decisionID == "ndec_019b2e")
