@@ -148,29 +148,28 @@ struct Keycap: View {
     }
 }
 
-/// Rounded pill used for Project / Worktree / Host chips.
 struct ChipLabel: View {
     let systemImage: String
     let text: String
     var tint: Color? = nil
-    var showsChevron = true
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 7) {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(tint ?? .secondary)
+                .fixedSize()
             Text(text)
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
-            if showsChevron {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.tertiary)
-            }
+                .truncationMode(.tail)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.tertiary)
+                .fixedSize()
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4.5)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5.5)
         .background(Capsule().fill(Color.primary.opacity(0.06)))
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07)))
         .contentShape(Capsule())

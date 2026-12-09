@@ -57,7 +57,6 @@ public struct AppDependencies {
     public var opener: any URLOpener
     public var preferences: any KeyValueStore
     public var config: JevBarConfig
-    public var runner: any ProcessRunner
     public var loadT3Projects: @Sendable () async -> T3Inventory
     /// Debounce sleep; tests pass one that returns at once.
     public var sleep: @Sendable (Duration) async throws -> Void
@@ -69,7 +68,6 @@ public struct AppDependencies {
         opener: any URLOpener,
         preferences: any KeyValueStore,
         config: JevBarConfig = .default,
-        runner: any ProcessRunner = SystemProcessRunner(),
         loadT3Projects: @escaping @Sendable () async -> T3Inventory = { T3Inventory(machines: [], projects: []) },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         newKey: @escaping @Sendable () -> String = { "launch-\(UUID().uuidString.lowercased())" }
@@ -79,7 +77,6 @@ public struct AppDependencies {
         self.opener = opener
         self.preferences = preferences
         self.config = config
-        self.runner = runner
         self.loadT3Projects = loadT3Projects
         self.sleep = sleep
         self.newKey = newKey
@@ -99,9 +96,6 @@ public final class AppStore {
     public private(set) var stakes: Stakes = .normal
     public private(set) var host: HostID = .t3Code
     public private(set) var workspace: WorkspaceChoice = .scratch
-    public var useWorktree: Bool = true {
-        didSet { if useWorktree != oldValue { resetDraftKey() } }
-    }
     public private(set) var t3Machines: [T3Machine] = [.local]
     public private(set) var t3EnvironmentID: String?
     private var diskProjects: [ProjectRef] = []
@@ -144,11 +138,20 @@ public final class AppStore {
 
     public var catalog: HostCatalog { deps.config.catalog(for: host) }
 
-    public var projects: [ProjectRef] {
-        guard host == .t3Code else { return diskProjects }
-        let registered = Set(t3Projects.filter { $0.environmentID == nil }.map(\.path))
-        return t3Projects + diskProjects.filter { !registered.contains($0.path) }
+    public var allowsLocalWorkspaces: Bool { host != .t3Code || t3EnvironmentID == nil }
+
+    public var registeredProjects: [ProjectRef] {
+        guard host == .t3Code else { return [] }
+        return t3Projects.filter { $0.environmentID == t3EnvironmentID }
     }
+
+    public var otherFolders: [ProjectRef] {
+        guard allowsLocalWorkspaces else { return [] }
+        let registeredPaths = Set(registeredProjects.map(\.path))
+        return diskProjects.filter { !registeredPaths.contains($0.path) }
+    }
+
+    public var projects: [ProjectRef] { registeredProjects + otherFolders }
 
     public var t3Machine: T3Machine? { t3Machines.first { $0.id == t3EnvironmentID } }
 
@@ -202,16 +205,17 @@ public final class AppStore {
         let recent = recentProjects
         let ranked = await Task.detached {
             ContextDetector.rank(detector.scan(), recent: recent, windowTitle: windowTitle)
+                .filter { !$0.isT3Placeholder }
         }.value
         guard refresh == projectRefresh else { return }
         diskProjects = ranked
-        if workspace == .scratch, !selectedWorkspace, (host != .t3Code || t3EnvironmentID == nil),
+        if workspace == .scratch, !selectedWorkspace, allowsLocalWorkspaces,
            let first = ranked.first {
             selectWorkspace(.project(first))
         }
         let loaded = await inventory
         guard refresh == projectRefresh else { return }
-        t3Projects = loaded.projects
+        t3Projects = loaded.projects.filter { !$0.isT3Placeholder }
         t3Machines = loaded.machines.isEmpty ? [.local] : loaded.machines
         guard !isLaunching else { return }
         switch workspace {
@@ -223,10 +227,9 @@ public final class AppStore {
             }
         case .chooseProject, .scratch:
             if workspace == .scratch, selectedWorkspace { return }
-            let environment = host == .t3Code ? t3EnvironmentID : nil
-            let candidates = projects.filter { $0.environmentID == environment }
-            let hintedPath = ranked.first?.path
-            let project = candidates.first { $0.path == hintedPath } ?? candidates.first
+            // Prefer the project the window title or recent use points at, on whichever machine is selected.
+            let hint = ranked.first
+            let project = projects.first { $0.path == hint?.path || $0.name == hint?.name } ?? projects.first
             if let project { selectWorkspace(.project(project)) }
         case .newProject:
             break
@@ -253,13 +256,22 @@ public final class AppStore {
         guard !isLaunching, host == .t3Code, t3EnvironmentID != environmentID,
               t3Machines.contains(where: { $0.id == environmentID && $0.isReachable }) else { return }
         rememberT3Environment(environmentID)
-        updateWorkspace(projectOnT3Machine(environmentID))
+        updateWorkspace(projectOnT3Machine())
     }
 
-    private func projectOnT3Machine(_ environmentID: String?) -> WorkspaceChoice {
-        let candidates = projects.filter { $0.environmentID == environmentID }
-        let match = candidates.first { $0.path == projectPath }
-        return (match ?? candidates.first).map(WorkspaceChoice.project) ?? (environmentID == nil ? .scratch : .chooseProject)
+    private func projectOnT3Machine() -> WorkspaceChoice {
+        let candidates = projects
+        if case .project(let current) = workspace {
+            if let key = current.repositoryCanonicalKey, !key.isEmpty,
+               let match = candidates.first(where: { $0.repositoryCanonicalKey == key }) {
+                return .project(match)
+            }
+            if let match = candidates.first(where: { $0.name == current.name })
+                ?? candidates.first(where: { $0.path == current.path }) {
+                return .project(match)
+            }
+        }
+        return candidates.first.map(WorkspaceChoice.project) ?? .chooseProject
     }
 
     private func rememberT3Environment(_ environmentID: String?) {
@@ -276,10 +288,11 @@ public final class AppStore {
 
     /// `⌘N`: Project → New project → Scratch → back to the last project.
     public func cycleNewWorkspace() {
+        guard allowsLocalWorkspaces else { return }
         switch workspace {
         case .project, .chooseProject: selectWorkspace(.newProject(name: ""))
         case .newProject: selectWorkspace(.scratch)
-        case .scratch: selectWorkspace(projects.first { $0.environmentID == nil }.map(WorkspaceChoice.project) ?? .newProject(name: ""))
+        case .scratch: selectWorkspace(projects.first.map(WorkspaceChoice.project) ?? .newProject(name: ""))
         }
     }
 
@@ -304,7 +317,7 @@ public final class AppStore {
             deps.preferences.set(newValue.rawValue, Keys.host(p.path))
         }
         if host == .t3Code, t3EnvironmentID != nil {
-            workspace = projectOnT3Machine(t3EnvironmentID)
+            workspace = projectOnT3Machine()
         } else if case .project(let p) = workspace, p.environmentID != nil {
             workspace = (diskProjects.first { $0.path == p.path } ?? diskProjects.first).map(WorkspaceChoice.project) ?? .scratch
         } else if workspace == .chooseProject {
@@ -337,7 +350,7 @@ public final class AppStore {
     private func draftChanged(debounce: Bool) {
         resetDraftKey()
         previewTask?.cancel()
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard projectPath != nil, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             preview = .idle
             return
         }
@@ -439,10 +452,7 @@ public final class AppStore {
         }
         let routed = decision.flatMap { binding(for: $0.selected) }
         let chosen = override?.binding ?? routed
-        var targetWorkspace = request.workspace
-        if targetWorkspace.environmentID == nil, targetWorkspace.strategy == .worktree {
-            targetWorkspace.baseRef = await ContextDetector.defaultBaseRef(for: path, runner: deps.runner)
-        }
+        let targetWorkspace = request.workspace
         let command = NativeLaunchCommand(
             host: request.host,
             prompt: launchPrompt,
@@ -655,10 +665,9 @@ public final class AppStore {
     private func workspaceDTO(path: String) -> Workspace {
         switch workspace {
         case .project(let p):
-            let worktree = useWorktree && p.isGitRepo
             return Workspace(kind: .project, projectID: host == .t3Code ? p.projectID : nil,
                              environmentID: host == .t3Code ? p.environmentID : nil,
-                             path: path, strategy: worktree ? .worktree : .root)
+                             path: path, strategy: .root)
         case .scratch:
             return Workspace(kind: .scratch, path: path, strategy: .root)
         case .newProject:

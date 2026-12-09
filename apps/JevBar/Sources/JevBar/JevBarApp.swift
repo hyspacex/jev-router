@@ -41,7 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             opener: opener,
             preferences: preferences,
             config: JevBarConfig.load(),
-            runner: runner,
             loadT3Projects: t3.inventory
         ))
         panel = CommandPanelController(store: store)

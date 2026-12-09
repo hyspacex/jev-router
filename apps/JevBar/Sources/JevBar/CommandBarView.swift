@@ -81,7 +81,26 @@ struct CommandBarView: View {
     // MARK: Chips
 
     private var chipsRow: some View {
-        HStack(spacing: 6) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                workspaceControls.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                stakesPicker
+            }
+            VStack(alignment: .trailing, spacing: 10) {
+                workspaceControls.frame(maxWidth: .infinity, alignment: .leading)
+                stakesPicker
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 14)
+        .disabled(store.isLaunching)
+    }
+
+    private var workspaceControls: some View {
+        HStack(spacing: 12) {
+            hostChip
+            if store.host == .t3Code { machineChip }
             workspaceChip
             if case .newProject(let name) = store.workspace {
                 TextField("project-name", text: Binding(get: { name }, set: { store.setNewProjectName($0) }))
@@ -92,40 +111,31 @@ struct CommandBarView: View {
                     .padding(.vertical, 4)
                     .background(Capsule().strokeBorder(Color.accentColor.opacity(0.5)))
             }
-            if case .project(let p) = store.workspace, p.isGitRepo {
-                Button { store.useWorktree.toggle() } label: {
-                    ChipLabel(
-                        systemImage: store.useWorktree ? "arrow.triangle.branch" : "folder",
-                        text: store.useWorktree ? "New worktree" : "Project folder",
-                        showsChevron: false
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Run in a fresh git worktree or in the project folder")
-            }
-            hostChip
-            if store.host == .t3Code { machineChip }
-            Spacer(minLength: 8)
-            StakesPicker(selection: store.stakes) { store.setStakes($0) }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-        .disabled(store.isLaunching)
+    }
+
+    private var stakesPicker: some View {
+        StakesPicker(selection: store.stakes) { store.setStakes($0) }
+            .fixedSize()
     }
 
     private var workspaceChip: some View {
-        Menu {
-            Section("Projects") {
-                ForEach(store.projects) { project in
-                    let machine = store.t3Machines.first { $0.id == project.environmentID }?.label
-                    let name = store.host == .t3Code ? "\(project.name) · \(machine ?? "Linked machine")" : project.name
-                    Button(name) { store.selectWorkspace(.project(project)) }
-                }
+        let registered = store.registeredProjects
+        let folders = store.otherFolders
+        return Menu {
+            if !registered.isEmpty {
+                Section("Projects") { projectButtons(registered) }
             }
-            Divider()
-            let remote = store.host == .t3Code && store.t3EnvironmentID != nil
-            Button(remote ? "New project on this Mac…" : "New project…  ⌘N") { store.selectWorkspace(.newProject(name: "")) }
-            Button(remote ? "Scratch on this Mac" : "Scratch") { store.selectWorkspace(.scratch) }
+            if !folders.isEmpty {
+                Section(store.host == .t3Code ? "Other folders" : "Projects") { projectButtons(folders) }
+            }
+            if store.allowsLocalWorkspaces {
+                if !registered.isEmpty || !folders.isEmpty { Divider() }
+                Button("New project…") { store.selectWorkspace(.newProject(name: "")) }
+                Button("Scratch") { store.selectWorkspace(.scratch) }
+            } else if registered.isEmpty {
+                Text("No projects on this machine")
+            }
         } label: {
             ChipLabel(systemImage: workspaceSymbol, text: store.workspace.label,
                       tint: store.workspace == .scratch ? .purple : nil)
@@ -133,7 +143,13 @@ struct CommandBarView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
+        .help(store.workspace.label)
+    }
+
+    private func projectButtons(_ projects: [ProjectRef]) -> some View {
+        ForEach(projects) { project in
+            Button(project.name) { store.selectWorkspace(.project(project)) }
+        }
     }
 
     private var workspaceSymbol: String {
@@ -176,12 +192,10 @@ struct CommandBarView: View {
             }
         } label: {
             ChipLabel(systemImage: "desktopcomputer", text: label)
-                .frame(maxWidth: 180)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
         .help(label)
         .accessibilityLabel("T3 Code machine")
     }
@@ -202,7 +216,7 @@ struct CommandBarView: View {
             Keycap(keys: "⇥", label: store.isPreviewOpen ? "Hide" : "Why")
             Keycap(keys: "⌘1–3", label: "Stakes")
             Keycap(keys: "⌘E", label: "Override")
-            Keycap(keys: "⌘N", label: "New")
+            if store.allowsLocalWorkspaces { Keycap(keys: "⌘N", label: "New") }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)

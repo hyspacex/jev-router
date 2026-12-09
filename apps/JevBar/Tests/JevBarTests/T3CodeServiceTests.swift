@@ -11,7 +11,7 @@ private let environmentJSON = """
 
 private let projectJSON = """
 {"projects":[
-  {"id":"mcp:project","title":"jev-router","workspaceRoot":"/repo","repositoryIdentity":{"displayName":"jev-router"},"archivedAt":null,"deletedAt":null},
+  {"id":"mcp:project","title":"jev-router","workspaceRoot":"/repo","repositoryIdentity":{"displayName":"jev-router","canonicalKey":"github.com/example/jev-router"},"archivedAt":null,"deletedAt":null},
   {"id":"archived","title":"Archived","workspaceRoot":"/archive","archivedAt":"2026-12-01T00:00:00Z"},
   {"id":"deleted","title":"Deleted","workspaceRoot":"/deleted","deletedAt":"2026-12-01T00:00:00Z"}
 ],"nextCursor":100}
@@ -38,6 +38,8 @@ struct T3CodeServiceTests {
         #expect(remote.path == local.path)
         #expect(remote.id != local.id)
         #expect(remote.environmentID == "air")
+        #expect(remote.repositoryCanonicalKey == "github.com/example/jev-router")
+        #expect(local.repositoryCanonicalKey == remote.repositoryCanonicalKey)
     }
 
     @Test func listsBothMachinesAndFollowsProjectCursors() async throws {
@@ -64,14 +66,18 @@ struct T3CodeServiceTests {
         #expect(transport.requests.get().last?.method == "DELETE")
     }
 
-    @Test func localCLIUsesProjectIDWhenKnown() {
-        let workspace = Workspace(kind: .project, projectID: "local-project", path: "/repo")
+    @Test func localCLIUsesProjectFolderAndProjectID() {
+        let workspace = Workspace(kind: .project, projectID: "local-project", path: "/repo", strategy: .root)
         let command = NativeLaunchCommand(host: .t3Code, prompt: "hello", workspace: workspace,
                                           binding: nil, idempotencyKey: "launch-id")
-        #expect(T3CodeLauncher.threadStartArguments(command).arguments.suffix(3) == ["--", "local-project", "-"])
+        let arguments = T3CodeLauncher.threadStartArguments(command).arguments
+        #expect(arguments.suffix(3) == ["--", "local-project", "-"])
+        #expect(!arguments.contains("--worktree"))
+        #expect(!arguments.contains("--branch"))
     }
 
-    @Test func remoteLaunchBuildsToolRequestSkipsLocalStepsAndFocusesLink() async throws {
+    @Test(arguments: [WorkspaceStrategy.root, .worktree])
+    func remoteLaunchBuildsToolRequestSkipsLocalStepsAndFocusesLink(strategy: WorkspaceStrategy) async throws {
         let home = try fakeHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let remotePath = home.appending(path: "only-on-peer").path
@@ -87,9 +93,13 @@ struct T3CodeServiceTests {
             #expect(selection["instanceId"] as? String == "codex")
             #expect(selection["model"] as? String == "test-model")
             #expect((selection["options"] as? [[String: Any]])?.first?["value"] as? Bool == true)
-            #expect(args["workspaceStrategy"] as? [String: String] == [
-                "type": "worktree", "baseRef": "origin/main", "branch": "new-branch",
-            ])
+            if strategy == .root {
+                #expect(args["workspaceStrategy"] == nil)
+            } else {
+                #expect(args["workspaceStrategy"] as? [String: String] == [
+                    "type": "worktree", "baseRef": "origin/main", "branch": "new-branch",
+                ])
+            }
             return ["threadId": "mcp:launch:remote-thread", "link": "[Hello](t3-thread://v2/air/mcp:launch:remote-thread)"]
         }
         let service = T3CodeService(executable: "/bin/t3", runner: runner, transport: transport, home: home)
@@ -98,9 +108,9 @@ struct T3CodeServiceTests {
         var command = NativeLaunchCommand(
             host: .t3Code, prompt: "--hello\nfrom JevBar",
             workspace: Workspace(kind: .project, projectID: "mcp:project", environmentID: "air", path: remotePath,
-                                 strategy: .worktree, baseRef: "origin/main"),
+                                 strategy: strategy, baseRef: strategy == .worktree ? "origin/main" : nil),
             binding: HostBinding(providerInstanceID: "codex", model: "test-model", options: ["fastMode": "true"]),
-            idempotencyKey: "launch-id", branch: "new-branch"
+            idempotencyKey: "launch-id", branch: strategy == .worktree ? "new-branch" : nil
         )
         let result = try await launcher.launch(command)
         #expect(result.hostThreadID == "mcp:launch:remote-thread")

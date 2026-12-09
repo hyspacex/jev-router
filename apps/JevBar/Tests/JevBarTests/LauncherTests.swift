@@ -428,14 +428,6 @@ struct ContextDetectorTests {
         #expect(ContextDetector.slug("  ") == "")
     }
 
-    @Test func baseRefFromOriginHead() async {
-        let runner = FakeRunner { _ in ProcessResult(exitCode: 0, stdout: "origin/main\n") }
-        #expect(await ContextDetector.defaultBaseRef(for: "/p", runner: runner, git: "/usr/bin/git") == "origin/main")
-        #expect(runner.calls.get()[0].arguments == ["-C", "/p", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        let none = FakeRunner { _ in ProcessResult(exitCode: 128, stdout: "", stderr: "not a symbolic ref") }
-        #expect(await ContextDetector.defaultBaseRef(for: "/p", runner: none, git: "/usr/bin/git") == "HEAD")
-    }
-
     @Test func configFileOverridesDefaults() throws {
         let body = #"{"scratch_path":"~/Scratch","catalogs":{"omnigent":{"targets":[{"harness_id":"codex","model":"gpt-6.2-sol","options":{"effort":["low"]}}]}}}"#
         let config = try JSONDecoder().decode(JevBarConfig.self, from: Data(body.utf8))

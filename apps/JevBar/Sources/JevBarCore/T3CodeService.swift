@@ -1,5 +1,8 @@
 import Foundation
 import SystemConfiguration
+import os
+
+let t3Log = Logger(subsystem: "local.jev-router.JevBar", category: "t3")
 
 public struct T3Machine: Decodable, Sendable, Hashable, Identifiable {
     public let environmentId: String?
@@ -78,38 +81,61 @@ public struct T3CodeService: Sendable {
                 guard row.archivedAt == nil, row.deletedAt == nil, !row.id.isEmpty, !row.workspaceRoot.isEmpty else { return nil }
                 // For a remote path only use T3's repository metadata.
                 let local = environmentID == nil ? ProjectRef(path: row.workspaceRoot) : nil
+                let canonicalKey: String?
+                if case .string(let key) = row.repositoryIdentity?["canonicalKey"] { canonicalKey = key }
+                else { canonicalKey = nil }
                 return ProjectRef(name: row.title, path: row.workspaceRoot,
                                   isGitRepo: row.repositoryIdentity != nil || local?.isGitRepo == true,
-                                  lastActivity: local?.lastActivity, projectID: row.id, environmentID: environmentID)
+                                  lastActivity: local?.lastActivity, projectID: row.id, environmentID: environmentID,
+                                  repositoryCanonicalKey: canonicalKey)
             }
         }
     }
 
     public func inventory() async -> T3Inventory {
-        guard let executable, (try? endpoint()) != nil else { return T3Inventory(machines: [], projects: []) }
+        guard let executable, (try? endpoint()) != nil else {
+            t3Log.error("T3 inventory skipped: executable=\(self.executable ?? "nil", privacy: .public) home=\(home.path, privacy: .public)")
+            return T3Inventory(machines: [], projects: [])
+        }
         let linked: [T3Machine]
         let args = ["environment", "list", "--base-dir", home.path, "--json"]
-        if let result = try? await runner.run(executable, args), result.succeeded {
-            linked = (try? Self.parseMachines(result.stdout)) ?? []
-        } else {
+        do {
+            let result = try await runner.run(executable, args)
+            t3Log.notice("environment list exit=\(result.exitCode) out=\(result.stdout.count) err=\(result.stderr.prefix(300), privacy: .public)")
+            linked = result.succeeded ? try Self.parseMachines(result.stdout) : []
+        } catch {
+            t3Log.error("environment list failed: \(String(describing: error), privacy: .public)")
             linked = []
         }
         let machines = [.local] + linked
-        let projectsByMachine: [Int: [ProjectRef]] = (try? await withSession(operate: false, timeout: 2.5) { session in
+        let projectsByMachine: [Int: [ProjectRef]]
+        do {
+            projectsByMachine = try await withSession(operate: false, timeout: 2.5) { session in
             await withTaskGroup(of: (Int, [ProjectRef]?).self) { group in
                 for (index, machine) in machines.enumerated() where machine.isReachable {
-                    group.addTask { (index, try? await session.projects(environmentID: machine.id)) }
+                    group.addTask {
+                        do { return (index, try await session.projects(environmentID: machine.id)) } catch {
+                            t3Log.error("project list \(machine.label, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                            return (index, nil)
+                        }
+                    }
                 }
                 var rows: [Int: [ProjectRef]] = [:]
                 for await (index, projects) in group { rows[index] = projects }
                 return rows
             }
-        }) ?? [:]
+            }
+        } catch {
+            t3Log.error("T3 session failed: \(String(describing: error), privacy: .public)")
+            projectsByMachine = [:]
+        }
         var available = machines
         for index in available.indices.dropFirst() where projectsByMachine[index] == nil {
             available[index].status = "unavailable"
         }
-        return T3Inventory(machines: available, projects: machines.indices.flatMap { projectsByMachine[$0] ?? [] })
+        let projects = machines.indices.flatMap { projectsByMachine[$0] ?? [] }
+        t3Log.debug("T3 inventory: \(available.map { "\($0.label)=\($0.status)" }.joined(separator: ", "), privacy: .public); projects \(projects.map { "\($0.name)@\($0.environmentID ?? "local")" }.joined(separator: ", "), privacy: .public)")
+        return T3Inventory(machines: available, projects: projects)
     }
 
     static func launchArguments(_ command: NativeLaunchCommand) throws -> [String: JSONValue] {
@@ -268,6 +294,9 @@ public struct T3CodeService: Sendable {
                     "--scope", "orchestration:read", "--ttl", "2m", "--label", "JevBar", "--json"]
         if operate { args += ["--scope", "orchestration:operate"] }
         let result = try await runner.run(executable, args)
+        if !result.succeeded {
+            t3Log.error("auth session issue exit=\(result.exitCode) err=\(result.stderr.prefix(300), privacy: .public)")
+        }
         guard result.succeeded, let auth = try? JSONDecoder().decode(Credential.self, from: Data(result.stdout.utf8)) else {
             throw LaunchError.failed("T3 Code could not issue a JevBar session.")
         }

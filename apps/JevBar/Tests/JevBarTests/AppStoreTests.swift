@@ -29,7 +29,6 @@ private final class Harness {
             launchers: [.t3Code: t3, .omnigent: omnigent],
             opener: opener,
             preferences: prefs,
-            runner: FakeRunner { _ in ProcessResult(exitCode: 0, stdout: "origin/main\n") },
             sleep: { _ in },
             newKey: { counter.mutate { $0 += 1 }; return "launch-\(counter.get())" }
         )
@@ -77,7 +76,7 @@ struct AppStoreTests {
         #expect(previews[0]["stakes"] as? String == "normal")
         #expect(previews[0]["host"] as? String == "t3_code")
         #expect((previews[0]["idempotency_key"] as? String)?.hasPrefix("preview-") == true)
-        #expect((previews[0]["workspace"] as? [String: Any])?["strategy"] as? String == "worktree")
+        #expect((previews[0]["workspace"] as? [String: Any])?["strategy"] as? String == "root")
         #expect(((previews[0]["host_catalog"] as? [String: Any])?["targets"] as? [Any])?.count == 3)
         #expect(h.store.isPreviewOpen)
         #expect(h.store.preview.response?.decisionID == "ndec_019b2e")
@@ -110,14 +109,15 @@ struct AppStoreTests {
         #expect(commits.count == 1)
         let key = try #require(commits[0]["idempotency_key"] as? String)
         #expect(key.hasPrefix("launch-"))
+        #expect((commits[0]["workspace"] as? [String: Any])?["strategy"] as? String == "root")
         #expect((commits[0]["workspace"] as? [String: Any])?["base_ref"] == nil)
 
         let launched = h.t3.commands.get()
         #expect(launched.count == 1)
         #expect(launched[0].binding?.providerInstanceID == "codex")
         #expect(launched[0].binding?.options?["reasoningEffort"] == "high")
-        #expect(launched[0].workspace.strategy == .worktree)
-        #expect(launched[0].workspace.baseRef == "origin/main")
+        #expect(launched[0].workspace.strategy == .root)
+        #expect(launched[0].workspace.baseRef == nil)
         #expect(launched[0].idempotencyKey == key)
 
         let receipts = h.bodies("receipt")
@@ -267,15 +267,6 @@ struct AppStoreTests {
         #expect(created.projectTitle == "Todo App")
     }
 
-    @Test func worktreeToggleSendsRoot() async {
-        let h = Harness()
-        h.store.useWorktree = false
-        h.store.prompt = "x"
-        await h.store.commit()
-        #expect(h.t3.commands.get()[0].workspace.strategy == .root)
-        #expect(h.t3.commands.get()[0].workspace.baseRef == nil)
-    }
-
     @Test func statusFeedbackAndProposal() async throws {
         let h = Harness()
         await h.store.refreshStatus()
@@ -329,17 +320,84 @@ struct AppStoreTests {
         #expect(h.store.feedbackSent["old"] == .tooWeak)
     }
 
-    @Test func linkedProjectSetsMachineAndEscalatesOnTheSameMachine() async throws {
+    @Test func projectMenuShowsOnlyTheSelectedMachinesRealProjects() async throws {
+        let h = Harness()
+        let air = T3Machine(environmentId: "air", label: "MacBook Air", status: "reachable", access: "full-access")
+        let mini = T3Machine(environmentId: "mini", label: "Mac mini", status: "reachable", access: "full-access")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("jevbar-projects-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["registered", "disk-only"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("\(name)/.git"), withIntermediateDirectories: true)
+        }
+        let registered = ProjectRef(name: "Registered", path: root.appendingPathComponent("registered").path,
+                                    isGitRepo: true, projectID: "local-registered")
+        let remote = ProjectRef(name: "Air project", path: "/air/repo", isGitRepo: true, projectID: "air-repo", environmentID: "air")
+        let secondRemote = ProjectRef(name: "Another Air project", path: "/air/another", isGitRepo: true,
+                                      projectID: "air-another", environmentID: "air")
+        let localPlaceholder = ProjectRef(name: "No project", path: "/local/other", isGitRepo: false, projectID: "local-placeholder")
+        let airPlaceholder = ProjectRef(name: "Untitled", path: "/air/.t3/scratch/", isGitRepo: false,
+                                        projectID: "air-placeholder", environmentID: "air")
+        let miniPlaceholder = ProjectRef(name: "No project", path: "/mini/.t3/scratch", isGitRepo: false,
+                                         projectID: "mini-placeholder", environmentID: "mini")
+        var deps = h.store.deps
+        deps.config.projectRoots = [root.path]
+        deps.loadT3Projects = {
+            T3Inventory(machines: [.local, air, mini],
+                        projects: [localPlaceholder, registered, airPlaceholder, remote, secondRemote, miniPlaceholder])
+        }
+        let store = AppStore(deps: deps)
+        await store.loadProjects(windowTitle: registered.path)
+        #expect(store.workspace == .project(registered))
+        #expect(store.registeredProjects == [registered])
+        #expect(store.projects.map(\.name) == ["Registered", "disk-only"])
+        #expect(store.otherFolders.map(\.name) == ["disk-only"])
+        #expect(store.allowsLocalWorkspaces)
+
+        store.selectT3Machine("air")
+        #expect(store.workspace == .project(remote))
+        #expect(store.projects == [remote, secondRemote])
+        #expect(store.otherFolders.isEmpty)
+        #expect(!store.allowsLocalWorkspaces)
+        store.cycleNewWorkspace()
+        #expect(store.workspace == .project(remote))
+        #expect(store.t3EnvironmentID == "air")
+
+        store.selectT3Machine("mini")
+        #expect(store.workspace == .chooseProject)
+        #expect(store.projects.isEmpty)
+        store.prompt = "Run a task"
+        #expect(!store.canLaunch)
+        #expect(store.launchRequest(mode: .commit) == nil)
+
+        store.selectT3Machine(nil)
+        #expect(store.workspace == .project(registered))
+
+        store.selectT3Machine("air")
+        let reopened = AppStore(deps: deps)
+        await reopened.loadProjects(windowTitle: registered.path)
+        #expect(reopened.t3EnvironmentID == "air")
+        #expect(reopened.workspace == .project(remote))
+    }
+
+    @Test func machineSwitchMatchesRepositoryBeforeTitleAndPathAndEscalatesOnTheSameMachine() async throws {
         let h = Harness()
         let air = T3Machine(environmentId: "air", label: "MacBook Air", status: "reachable", access: "full-access")
         var remote = h.project
+        remote.name = "Router on the Air"
+        remote.path = "/air/checked-out-router"
+        remote.repositoryCanonicalKey = "github.com/example/jev-router"
         remote.projectID = "mcp:remote"
         remote.environmentID = "air"
         let project = remote
         var deps = h.store.deps
         deps.config.projectRoots = []
-        let local = ProjectRef(name: h.project.name, path: h.project.path, isGitRepo: true, projectID: "local")
-        deps.loadT3Projects = { T3Inventory(machines: [.local, air], projects: [local, project]) }
+        let local = ProjectRef(name: h.project.name, path: h.project.path, isGitRepo: true, projectID: "local",
+                               repositoryCanonicalKey: project.repositoryCanonicalKey)
+        let sameName = ProjectRef(name: local.name, path: "/air/another", isGitRepo: true,
+                                  projectID: "same-name", environmentID: "air")
+        let samePath = ProjectRef(name: "Another repo", path: local.path, isGitRepo: true,
+                                  projectID: "same-path", environmentID: "air")
+        deps.loadT3Projects = { T3Inventory(machines: [.local, air], projects: [local, samePath, sameName, project]) }
         let store = AppStore(deps: deps)
         await store.loadProjects()
         #expect(store.workspace == .project(local))
@@ -356,8 +414,8 @@ struct AppStoreTests {
         let command = try #require(h.t3.commands.get().first)
         #expect(command.workspace.projectID == "mcp:remote")
         #expect(command.workspace.environmentID == "air")
+        #expect(command.workspace.strategy == .root)
         #expect(command.workspace.baseRef == nil)
-        #expect((deps.runner as? FakeRunner)?.calls.get().isEmpty == true)
         let request = try #require(h.bodies("launch").first { $0["mode"] as? String == "commit" })
         #expect((request["workspace"] as? [String: String])?["environment_id"] == "air")
 

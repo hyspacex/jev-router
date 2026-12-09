@@ -7,12 +7,17 @@ public struct ProjectRef: Sendable, Hashable, Identifiable, Codable {
     public var lastActivity: Date?
     public var projectID: String?
     public var environmentID: String?
+    public var repositoryCanonicalKey: String?
 
     public var id: String { environmentID.map { "\($0):\(projectID ?? path)" } ?? path }
 
+    var isT3Placeholder: Bool {
+        name == "No project" || path.split(separator: "/").suffix(2).elementsEqual([".t3", "scratch"])
+    }
+
     public init(
         name: String, path: String, isGitRepo: Bool, lastActivity: Date? = nil,
-        projectID: String? = nil, environmentID: String? = nil
+        projectID: String? = nil, environmentID: String? = nil, repositoryCanonicalKey: String? = nil
     ) {
         self.name = name
         self.path = path
@@ -20,6 +25,7 @@ public struct ProjectRef: Sendable, Hashable, Identifiable, Codable {
         self.lastActivity = lastActivity
         self.projectID = projectID
         self.environmentID = environmentID
+        self.repositoryCanonicalKey = repositoryCanonicalKey
     }
 
     public init(path: String) {
@@ -102,16 +108,6 @@ public struct ContextDetector: Sendable {
         return files
             .compactMap { (try? fm.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
             .max()
-    }
-
-    /// `origin/main` style base for new worktrees; `HEAD` when there is no remote default.
-    public static func defaultBaseRef(for path: String, runner: any ProcessRunner, git: String? = ExecutableLocator.find("git")) async -> String {
-        guard let git,
-              let result = try? await runner.run(git, ["-C", path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
-              result.succeeded
-        else { return "HEAD" }
-        let ref = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ref.isEmpty ? "HEAD" : ref
     }
 
     /// Lowercase, dash-separated folder name for a new project.
