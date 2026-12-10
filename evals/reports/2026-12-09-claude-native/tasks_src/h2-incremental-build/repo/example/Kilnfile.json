@@ -1,0 +1,20 @@
+{
+  "targets": {
+    "title": {"action": "upper", "inputs": ["src/title.txt"], "outputs": ["build/title.txt"]},
+    "words": {"action": "wordcount", "inputs": ["src/body.md"], "outputs": ["build/words.txt"]},
+    "page": {
+      "action": "render",
+      "deps": ["title", "words"],
+      "inputs": ["src/page.tmpl", "build/title.txt", "build/words.txt"],
+      "outputs": ["build/page.html"],
+      "params": {"vars": {"site": "kiln example"}}
+    },
+    "site": {
+      "action": "concat",
+      "deps": ["page"],
+      "inputs": ["build/page.html", "src/body.md"],
+      "outputs": ["dist/site.html"],
+      "params": {"separator": "\n<hr>\n"}
+    }
+  }
+}

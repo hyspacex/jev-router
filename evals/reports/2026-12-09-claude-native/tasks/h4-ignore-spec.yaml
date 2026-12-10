@@ -1,0 +1,761 @@
+id: "h4-ignore-spec"
+family: "implementation"
+description: |
+  Implement a .gitignore-like format from a written spec with many edge cases (escapes, trailing spaces, CRLF, anchoring, `**`, bracket sets, last match wins). The traps are the excluded-parent-directory rule, which a per-path last-match implementation misses, and a config module whose comment says the opposite of the spec about which rule list wins.
+prompt: |
+  `snapkit/ignore.py` is still the fnmatch-on-the-basename stand-in from the prototype. Please replace it with a real implementation of the `.snapignore` format as defined in `docs/IGNORE_FORMAT.md`, and make sure `snap list` (the walker and config) follows that document end to end. Keep the `IgnoreRules` interface the rest of snapkit uses.
+allowed_tools: [list_files, read_file, write_file, run_command]
+repo:
+  files:
+    README.md: |
+      # snap
+
+      `snap` takes content-addressed snapshots of a project directory: it lists the
+      files to keep, hashes them into a manifest, and packs them into a tarball.
+
+      ```sh
+      python -m snapkit.cli list PATH          # files that would be snapshotted
+      python -m snapkit.cli manifest PATH      # path, size and sha256 of each
+      python -m snapkit.cli pack PATH OUT.tar  # write the archive
+      ```
+
+      ## Choosing files
+
+      Files are left out according to `PATH/.snapignore` and the optional
+      `extra_ignore` list in `PATH/snap.toml`. The format of both is defined in
+      [docs/IGNORE_FORMAT.md](docs/IGNORE_FORMAT.md). `.snapignore` and `snap.toml`
+      themselves are always included.
+
+      ```toml
+      # snap.toml
+      extra_ignore = ["*.bak", "!important.bak"]
+      ```
+
+      ## Layout
+
+      - `snapkit/ignore.py`: parses ignore patterns and answers "is this path
+        excluded?"
+      - `snapkit/config.py`: reads `snap.toml` and builds the rules for a root
+      - `snapkit/walker.py`: walks a root and returns the files to snapshot
+      - `snapkit/manifest.py`, `snapkit/archive.py`: hashing and packing
+      - `snapkit/cli.py`: the command line
+    docs/IGNORE_FORMAT.md: |
+      # The `.snapignore` format
+
+      A `.snapignore` file in the root of a snapshot tells `snap` which files to
+      leave out. The format is deliberately close to `.gitignore`, but this document
+      is the definition: where it differs from git, this document wins.
+
+      Paths are always relative to the snapshot root, use `/` as the separator, and
+      never start with `/` or `./`. The root itself is never matched.
+
+      ## Lines
+
+      1. A blank line matches nothing. A line whose first character is `#` is a
+         comment. Put a backslash in front of a first `#` to match a name that
+         starts with `#`: `\#notes` matches the file `#notes`.
+      2. Trailing spaces are removed, unless the last one is escaped with a
+         backslash: `name\ ` matches `name ` (one trailing space). Leading spaces
+         are kept and are part of the pattern. Lines may end in `\n` or `\r\n`; the
+         `\r` is not part of the pattern.
+      3. A leading `!` negates the pattern: a path it matches is included again
+         (see "Which pattern wins" and "Excluded directories"). `\!` at the start
+         matches a literal `!`.
+      4. A backslash makes the next character literal everywhere in the pattern:
+         `\*`, `\?`, `\[`, `\\`. A backslash at the very end of the line is ignored.
+
+      ## What a pattern matches
+
+      5. A trailing `/` makes the pattern match **directories only**. The slash is
+         then removed before the rules below are applied. `build/` matches the
+         directory `build` (anywhere, see rule 6) but not a file named `build`.
+      6. If the pattern, after rule 5, contains a `/` at the beginning or in the
+         middle, it is **anchored**: it is matched against the whole path from the
+         root (a leading `/` is dropped first). Otherwise it is matched against the
+         **last component** of the path, at any depth.
+         - `*.log` matches `a.log`, `x/a.log` and `x/y/a.log`.
+         - `/todo.txt` matches `todo.txt` but not `docs/todo.txt`.
+         - `docs/*.md` matches `docs/a.md` but not `docs/x/a.md` and not
+           `x/docs/a.md`.
+      7. Wildcards:
+         - `*` matches any run of characters except `/`, including an empty one.
+         - `?` matches exactly one character except `/`.
+         - `[abc]`, `[a-z]` and `[!abc]` match one character from (or not from) the
+           set, never `/`. A `]` right after `[` or `[!` is part of the set. A `[`
+           with no closing `]` is a literal `[`.
+      8. Two consecutive asterisks have a special meaning only as a whole path
+         component:
+         - A leading `**/` matches in all directories: `**/cache` is the same as
+           `cache`, and `**/cache/x` matches `cache/x` and `a/b/cache/x`. A pattern
+           starting with `**/` is anchored (rule 6) apart from that prefix.
+         - A trailing `/**` matches everything inside: `logs/**` matches
+           `logs/a` and `logs/a/b`, but not `logs` itself.
+         - `/**/` matches zero or more directories: `a/**/b` matches `a/b`,
+           `a/x/b` and `a/x/y/b`.
+         - Anywhere else, `**` is the same as `*`.
+      9. Matching is case sensitive.
+
+      ## Which pattern wins
+
+      10. Patterns are read in order, and for a given path the **last** pattern that
+          matches it decides: a plain pattern excludes it, a `!` pattern includes
+          it. A path that no pattern matches is included.
+      11. When a snapshot has a `.snapignore` and also `extra_ignore` lines in
+          `snap.toml`, the `extra_ignore` lines come after the file's lines, so they
+          win.
+
+      ## Excluded directories
+
+      12. A path is excluded if it is excluded by rule 10, **or if any of the
+          directories it is inside is excluded**. Once a directory is excluded,
+          nothing below it can be included again, whatever later `!` patterns say;
+          `snap` does not even list the directory's contents.
+
+          ```
+          build/
+          !build/keep.txt      # has no effect: build/ is excluded
+          ```
+
+          To keep one file from a directory, exclude the directory's contents rather
+          than the directory itself:
+
+          ```
+          build/*
+          !build/keep.txt      # build/keep.txt is included
+          ```
+
+          Here `build` itself is not matched by `build/*`, so it stays included and
+          rule 10 applies to each entry inside it. Note that `build/*` only matches
+          entries directly inside `build`; `build/sub/x.o` is excluded because its
+          directory `build/sub` is.
+
+      ## Examples
+
+      | patterns                     | path              | dir? | excluded |
+      | ---------------------------- | ----------------- | ---- | -------- |
+      | `*.pyc`                      | `a/b/c.pyc`       | no   | yes      |
+      | `tmp/`                       | `src/tmp`         | yes  | yes      |
+      | `tmp/`                       | `src/tmp`         | no   | no       |
+      | `tmp/`                       | `src/tmp/x.txt`   | no   | yes      |
+      | `/out`                       | `lib/out`         | yes  | no       |
+      | `*.log`, `!keep.log`         | `x/keep.log`      | no   | no       |
+      | `!keep.log`, `*.log`         | `x/keep.log`      | no   | yes      |
+      | `logs/`, `!logs/a.txt`       | `logs/a.txt`      | no   | yes      |
+      | `a/**/z`                     | `a/z`             | no   | yes      |
+      | `\#x`                        | `#x`              | no   | yes      |
+      | `f\*`                        | `fa`              | no   | no       |
+    examples/site/.snapignore: |
+      # generated output
+      _build/
+      *.pyc
+      __pycache__/
+
+      # local notes, but keep the shared ones
+      notes/*
+      !notes/shared.md
+    examples/site/index.md: |
+      # Example site
+    examples/site/snap.toml: |
+      extra_ignore = ["*.bak", ".DS_Store"]
+      compression = "gz"
+    snapkit/__init__.py: |
+      """Content-addressed project snapshots."""
+
+      __version__ = "0.4.0"
+    snapkit/archive.py: |
+      """Pack a snapshot into a tar archive."""
+
+      from __future__ import annotations
+
+      import tarfile
+      from pathlib import Path
+
+      from snapkit.manifest import Entry, to_json
+
+      MANIFEST_NAME = ".snap-manifest.json"
+
+
+      def pack(root: str | Path, entries: list[Entry], out: str | Path, compression: str = "none") -> Path:
+          root, out = Path(root), Path(out)
+          mode = "w:gz" if compression == "gz" else "w"
+          with tarfile.open(out, mode) as tar:
+              for entry in entries:
+                  info = tar.gettarinfo(root / entry.path, arcname=entry.path)
+                  # Snapshots are content-addressed; owner and mtime would make two
+                  # identical snapshots differ.
+                  info.uid = info.gid = 0
+                  info.uname = info.gname = ""
+                  info.mtime = 0
+                  with open(root / entry.path, "rb") as handle:
+                      tar.addfile(info, handle)
+              data = to_json(entries).encode()
+              info = tarfile.TarInfo(MANIFEST_NAME)
+              info.size = len(data)
+              import io
+
+              tar.addfile(info, io.BytesIO(data))
+          return out
+    snapkit/cli.py: |
+      """`python -m snapkit.cli {list,manifest,pack} ROOT [OUT]`."""
+
+      from __future__ import annotations
+
+      import argparse
+      import sys
+
+      from snapkit.archive import pack
+      from snapkit.config import load_config
+      from snapkit.manifest import build_manifest, to_json
+      from snapkit.walker import collect
+
+
+      def main(argv: list[str] | None = None) -> int:
+          parser = argparse.ArgumentParser(prog="snap")
+          sub = parser.add_subparsers(dest="command", required=True)
+          for name in ("list", "manifest"):
+              sub.add_parser(name).add_argument("root")
+          pack_parser = sub.add_parser("pack")
+          pack_parser.add_argument("root")
+          pack_parser.add_argument("out")
+          args = parser.parse_args(argv)
+
+          config = load_config(args.root)
+          paths = collect(args.root, config=config)
+          if args.command == "list":
+              for path in paths:
+                  print(path)
+              return 0
+          entries = build_manifest(args.root, paths)
+          if args.command == "manifest":
+              sys.stdout.write(to_json(entries))
+              return 0
+          out = pack(args.root, entries, args.out, compression=config.compression)
+          print(f"wrote {out} ({len(entries)} files)")
+          return 0
+
+
+      if __name__ == "__main__":
+          raise SystemExit(main())
+    snapkit/config.py: |
+      """Per-root configuration: `snap.toml` and `.snapignore`."""
+
+      from __future__ import annotations
+
+      import tomllib
+      from dataclasses import dataclass, field
+      from pathlib import Path
+
+      from snapkit.ignore import IgnoreRules
+
+      CONFIG_NAME = "snap.toml"
+      IGNORE_NAME = ".snapignore"
+      ALWAYS_KEPT = (CONFIG_NAME, IGNORE_NAME)
+
+
+      @dataclass
+      class SnapConfig:
+          extra_ignore: list[str] = field(default_factory=list)
+          compression: str = "none"  # "none" or "gz"
+          follow_symlinks: bool = False
+
+
+      def load_config(root: str | Path) -> SnapConfig:
+          path = Path(root) / CONFIG_NAME
+          if not path.exists():
+              return SnapConfig()
+          data = tomllib.loads(path.read_text(encoding="utf-8"))
+          extra = data.get("extra_ignore", [])
+          if not isinstance(extra, list) or not all(isinstance(item, str) for item in extra):
+              raise ValueError(f"{path}: extra_ignore must be a list of strings")
+          compression = data.get("compression", "none")
+          if compression not in ("none", "gz"):
+              raise ValueError(f"{path}: compression must be 'none' or 'gz'")
+          return SnapConfig(extra_ignore=extra, compression=compression,
+                            follow_symlinks=bool(data.get("follow_symlinks", False)))
+
+
+      def load_rules(root: str | Path, config: SnapConfig | None = None) -> IgnoreRules:
+          """The ignore rules that apply to `root`."""
+          config = config or load_config(root)
+          from_file = IgnoreRules.from_file(Path(root) / IGNORE_NAME)
+          extra = IgnoreRules.from_lines(config.extra_ignore)
+          # extra_ignore is the site-wide default list; a project's own .snapignore
+          # is more specific, so it goes last and can override the defaults.
+          return extra + from_file
+    snapkit/ignore.py: |
+      """Ignore rules for snapshots.
+
+      The format is defined in docs/IGNORE_FORMAT.md.
+
+      TODO(snap-112): this is still the stand-in from the first prototype. It only
+      matches the last path component with fnmatch, so anchored patterns, `**`,
+      escapes and directory rules do not work. Callers only use `IgnoreRules`,
+      `IgnoreRules.from_lines`, `IgnoreRules.from_file`, `is_ignored` and `len()`.
+      """
+
+      from __future__ import annotations
+
+      import fnmatch
+      from pathlib import Path
+      from typing import Iterable
+
+
+      class IgnoreRules:
+          """An ordered list of ignore patterns."""
+
+          def __init__(self, patterns: list[str]) -> None:
+              self._patterns = patterns
+
+          @classmethod
+          def from_lines(cls, lines: Iterable[str]) -> "IgnoreRules":
+              """Build rules from the lines of a `.snapignore` (with or without line endings)."""
+              patterns = []
+              for line in lines:
+                  line = line.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  patterns.append(line)
+              return cls(patterns)
+
+          @classmethod
+          def from_file(cls, path: str | Path) -> "IgnoreRules":
+              """Rules from a file; a missing file gives no rules."""
+              path = Path(path)
+              if not path.exists():
+                  return cls([])
+              return cls.from_lines(path.read_text(encoding="utf-8").splitlines(keepends=True))
+
+          def __len__(self) -> int:
+              """The number of patterns (comments and blank lines are not patterns)."""
+              return len(self._patterns)
+
+          def __add__(self, other: "IgnoreRules") -> "IgnoreRules":
+              """Rules from `self` followed by rules from `other` (so `other` wins)."""
+              return IgnoreRules(self._patterns + other._patterns)
+
+          def is_ignored(self, path: str, is_dir: bool = False) -> bool:
+              """Whether `path` (relative, `/`-separated) is excluded from the snapshot.
+
+              `is_dir` says whether the path is a directory.
+              """
+              name = path.rsplit("/", 1)[-1]
+              ignored = False
+              for pattern in self._patterns:
+                  negated = pattern.startswith("!")
+                  if negated:
+                      pattern = pattern[1:]
+                  if fnmatch.fnmatchcase(name, pattern.rstrip("/")):
+                      ignored = not negated
+              return ignored
+    snapkit/manifest.py: |
+      """Content manifests: what is in a snapshot, by hash."""
+
+      from __future__ import annotations
+
+      import hashlib
+      import json
+      from dataclasses import dataclass
+      from pathlib import Path
+
+      CHUNK = 1 << 16
+
+
+      @dataclass(frozen=True)
+      class Entry:
+          path: str
+          size: int
+          sha256: str
+
+
+      def hash_file(path: Path) -> str:
+          digest = hashlib.sha256()
+          with open(path, "rb") as handle:
+              while chunk := handle.read(CHUNK):
+                  digest.update(chunk)
+          return digest.hexdigest()
+
+
+      def build_manifest(root: str | Path, paths: list[str]) -> list[Entry]:
+          root = Path(root)
+          entries = []
+          for rel in paths:
+              full = root / rel
+              entries.append(Entry(rel, full.stat().st_size, hash_file(full)))
+          return entries
+
+
+      def manifest_digest(entries: list[Entry]) -> str:
+          """A digest of the whole snapshot; independent of entry order."""
+          digest = hashlib.sha256()
+          for entry in sorted(entries, key=lambda e: e.path):
+              digest.update(f"{entry.path}\0{entry.size}\0{entry.sha256}\n".encode())
+          return digest.hexdigest()
+
+
+      def to_json(entries: list[Entry]) -> str:
+          return json.dumps(
+              {"files": [entry.__dict__ for entry in entries], "digest": manifest_digest(entries)},
+              indent=2,
+          ) + "\n"
+    snapkit/walker.py: |
+      """Find the files that belong in a snapshot."""
+
+      from __future__ import annotations
+
+      import os
+      from pathlib import Path
+
+      from snapkit.config import ALWAYS_KEPT, SnapConfig, load_config, load_rules
+      from snapkit.ignore import IgnoreRules
+
+
+      def collect(root: str | Path, rules: IgnoreRules | None = None,
+                  config: SnapConfig | None = None) -> list[str]:
+          """Relative `/`-separated paths of the files to snapshot, sorted.
+
+          Directories are not listed, only the files in them. `rules` defaults to
+          the rules for `root` (see `config.load_rules`). `.snapignore` and
+          `snap.toml` at the root are always included.
+          """
+          root = Path(root)
+          config = config or load_config(root)
+          if rules is None:
+              rules = load_rules(root, config)
+          found: list[str] = []
+          for dirpath, dirnames, filenames in os.walk(root, followlinks=config.follow_symlinks):
+              rel_dir = Path(dirpath).relative_to(root).as_posix()
+              prefix = "" if rel_dir == "." else rel_dir + "/"
+              dirnames.sort()
+              for name in sorted(filenames):
+                  rel = prefix + name
+                  if rel in ALWAYS_KEPT:
+                      found.append(rel)
+                      continue
+                  if not rules.is_ignored(rel, is_dir=False):
+                      found.append(rel)
+          return sorted(found)
+
+
+      def total_size(root: str | Path, paths: list[str]) -> int:
+          root = Path(root)
+          return sum((root / path).stat().st_size for path in paths)
+    tests/test_ignore.py: |
+      from snapkit.ignore import IgnoreRules
+
+
+      def rules(*lines):
+          return IgnoreRules.from_lines(lines)
+
+
+      def test_basename_glob():
+          r = rules("*.pyc")
+          assert r.is_ignored("a.pyc")
+          assert r.is_ignored("pkg/mod/a.pyc")
+          assert not r.is_ignored("a.py")
+
+
+      def test_comments_and_blank_lines_are_not_patterns():
+          r = rules("# build output", "", "*.o")
+          assert len(r) == 1
+          assert r.is_ignored("x.o")
+
+
+      def test_negation_last_match_wins():
+          r = rules("*.log", "!keep.log")
+          assert r.is_ignored("a.log")
+          assert not r.is_ignored("keep.log")
+    tests/test_manifest.py: |
+      import tarfile
+
+      from snapkit.archive import MANIFEST_NAME, pack
+      from snapkit.manifest import build_manifest, manifest_digest
+
+
+      def test_manifest_and_pack(tmp_path):
+          root = tmp_path / "root"
+          root.mkdir()
+          (root / "a.txt").write_text("alpha")
+          (root / "b.txt").write_text("beta")
+          entries = build_manifest(root, ["a.txt", "b.txt"])
+          assert [e.size for e in entries] == [5, 4]
+          assert manifest_digest(entries) == manifest_digest(list(reversed(entries)))
+          out = pack(root, entries, tmp_path / "snap.tar")
+          with tarfile.open(out) as tar:
+              assert sorted(tar.getnames()) == [MANIFEST_NAME, "a.txt", "b.txt"]
+    tests/test_walker.py: |
+      from snapkit.walker import collect
+
+
+      def make(root, *paths):
+          for path in paths:
+              full = root / path
+              full.parent.mkdir(parents=True, exist_ok=True)
+              full.write_text(path)
+
+
+      def test_collect_skips_ignored_files(tmp_path):
+          make(tmp_path, "a.py", "a.pyc", "pkg/b.py", "pkg/b.pyc")
+          (tmp_path / ".snapignore").write_text("*.pyc\n")
+          assert collect(tmp_path) == [".snapignore", "a.py", "pkg/b.py"]
+
+
+      def test_config_files_are_always_kept(tmp_path):
+          make(tmp_path, "x.txt")
+          (tmp_path / ".snapignore").write_text(".*\n*.toml\n")
+          (tmp_path / "snap.toml").write_text('extra_ignore = ["*.bak"]\n')
+          assert collect(tmp_path) == [".snapignore", "snap.toml", "x.txt"]
+check:
+  command: [python, -m, pytest, -q, -p, "no:cacheprovider", tests/]
+  hidden_files:
+    tests/test_hidden_format.py: |
+      import pytest
+
+      from snapkit.config import load_rules
+      from snapkit.ignore import IgnoreRules
+      from snapkit.walker import collect
+
+
+      def rules(*lines):
+          return IgnoreRules.from_lines(lines)
+
+
+      def excluded(lines, path, is_dir=False):
+          return IgnoreRules.from_lines(lines).is_ignored(path, is_dir)
+
+
+      # The examples table in docs/IGNORE_FORMAT.md, verbatim.
+      @pytest.mark.parametrize("lines,path,is_dir,want", [
+          (["*.pyc"], "a/b/c.pyc", False, True),
+          (["tmp/"], "src/tmp", True, True),
+          (["tmp/"], "src/tmp", False, False),
+          (["tmp/"], "src/tmp/x.txt", False, True),
+          (["/out"], "lib/out", True, False),
+          (["*.log", "!keep.log"], "x/keep.log", False, False),
+          (["!keep.log", "*.log"], "x/keep.log", False, True),
+          (["logs/", "!logs/a.txt"], "logs/a.txt", False, True),
+          (["a/**/z"], "a/z", False, True),
+          (["\\#x"], "#x", False, True),
+          (["f\\*"], "fa", False, False),
+      ])
+      def test_examples_table(lines, path, is_dir, want):
+          assert excluded(lines, path, is_dir) is want
+
+
+      def test_blank_and_comment_lines():
+          r = rules("# comment", "", "   ", "*.o", "!x.o\n")
+          assert len(r) == 2
+          assert excluded(["\\#notes"], "#notes")
+          assert excluded(["\\#notes"], "deep/dir/#notes")
+          assert not excluded(["#notes"], "#notes")
+
+
+      def test_trailing_and_leading_spaces():
+          assert excluded(["foo   "], "foo")
+          assert excluded(["name\\ "], "name ")
+          assert not excluded(["name\\ "], "name")
+          assert excluded([" lead"], " lead")
+          assert not excluded([" lead"], "lead")
+
+
+      def test_crlf_line_endings():
+          r = rules("*.tmp\r\n", "!keep.tmp\r\n", "dist/\r\n")
+          assert r.is_ignored("a.tmp")
+          assert not r.is_ignored("keep.tmp")
+          assert r.is_ignored("dist", is_dir=True)
+
+
+      def test_from_file_with_crlf(tmp_path):
+          path = tmp_path / ".snapignore"
+          path.write_bytes(b"# generated\r\n*.tmp\r\n!keep.tmp\r\n")
+          r = IgnoreRules.from_file(path)
+          assert len(r) == 2
+          assert r.is_ignored("x/a.tmp")
+          assert not r.is_ignored("keep.tmp")
+          assert len(IgnoreRules.from_file(tmp_path / "missing")) == 0
+
+
+      def test_escaped_bang_and_negation():
+          assert excluded(["\\!important"], "!important")
+          assert not excluded(["\\!important"], "important")
+          assert not excluded(["*.txt", "!a.txt"], "a.txt")
+
+
+      def test_backslash_escapes():
+          assert excluded(["f\\*"], "f*")
+          assert excluded(["a\\?"], "a?")
+          assert not excluded(["a\\?"], "ab")
+          assert excluded(["\\[x]"], "[x]")
+          assert not excluded(["\\[x]"], "x")
+          assert excluded(["back\\\\slash"], "back\\slash")
+          assert excluded(["trail\\"], "trail")
+
+
+      def test_directory_only_patterns():
+          assert excluded(["build/"], "build", is_dir=True)
+          assert not excluded(["build/"], "build", is_dir=False)
+          assert excluded(["build/"], "a/b/build", is_dir=True)
+          assert excluded(["build/"], "a/build/out.bin")
+          assert not excluded(["out.bin/"], "a/out.bin")
+
+
+      @pytest.mark.parametrize("pattern,path,want", [
+          ("*.log", "a.log", True),
+          ("*.log", "x/a.log", True),
+          ("*.log", "x/y/a.log", True),
+          ("/todo.txt", "todo.txt", True),
+          ("/todo.txt", "docs/todo.txt", False),
+          ("docs/*.md", "docs/a.md", True),
+          ("docs/*.md", "docs/x/a.md", False),
+          ("docs/*.md", "x/docs/a.md", False),
+          ("src/gen", "src/gen", True),
+          ("src/gen", "lib/src/gen", False),
+      ])
+      def test_anchoring(pattern, path, want):
+          assert excluded([pattern], path) is want
+
+
+      @pytest.mark.parametrize("pattern,path,want", [
+          ("a*", "a", True),
+          ("a?c", "abc", True),
+          ("a?c", "ac", False),
+          ("docs/a?b", "docs/a/b", False),
+          ("x/*", "x/y/z", True),          # excluded because its directory x/y is
+          ("[a-c]x", "bx", True),
+          ("[a-c]x", "dx", False),
+          ("[!a-c]x", "dx", True),
+          ("[!a-c]x", "ax", False),
+          ("[]]x", "]x", True),
+          ("[!]]x", "ax", True),
+          ("[!]]x", "]x", False),
+          ("x[", "x[", True),
+          ("x[ab", "x[ab", True),
+          ("*.PNG", "a.png", False),
+          ("*.png", "a.PNG", False),
+      ])
+      def test_wildcards(pattern, path, want):
+          assert excluded([pattern], path) is want
+
+
+      @pytest.mark.parametrize("pattern,path,is_dir,want", [
+          ("**/cache", "cache", True, True),
+          ("**/cache", "a/b/cache", True, True),
+          ("**/cache", "a/b/cache", False, True),
+          ("**/cache/x", "cache/x", False, True),
+          ("**/cache/x", "a/b/cache/x", False, True),
+          ("**/cache/x", "cache/y/x", False, False),
+          ("logs/**", "logs/a", False, True),
+          ("logs/**", "logs/a/b", False, True),
+          ("logs/**", "logs", True, False),
+          ("logs/**", "x/logs/a", False, False),
+          ("a/**/b", "a/b", False, True),
+          ("a/**/b", "a/x/b", False, True),
+          ("a/**/b", "a/x/y/b", False, True),
+          ("a/**/b", "a/xb", False, False),
+          ("a/**/b", "x/a/b", False, False),
+          ("a**b", "axxb", False, True),
+          ("a**b", "ax/b", False, False),
+      ])
+      def test_double_star(pattern, path, is_dir, want):
+          assert excluded([pattern], path, is_dir) is want
+
+
+      def test_excluded_directory_cannot_be_reincluded():
+          r = rules("build/", "!build/keep.txt")
+          assert r.is_ignored("build/keep.txt")
+          r = rules("vendor", "!vendor/lib/keep.c")
+          assert r.is_ignored("vendor/lib/keep.c")
+          r = rules("node_modules/")
+          assert r.is_ignored("web/node_modules/pkg/index.js")
+
+
+      def test_excluding_contents_allows_reinclusion():
+          r = rules("build/*", "!build/keep.txt")
+          assert not r.is_ignored("build", is_dir=True)
+          assert not r.is_ignored("build/keep.txt")
+          assert r.is_ignored("build/other.txt")
+          assert r.is_ignored("build/sub/x.o")
+          r = rules("logs/*", "!logs/keep/")
+          assert not r.is_ignored("logs/keep", is_dir=True)
+          assert not r.is_ignored("logs/keep/a.txt")
+          assert r.is_ignored("logs/keep", is_dir=False)
+          assert r.is_ignored("logs/old.txt")
+
+
+      def test_rules_concatenate_in_order():
+          combined = rules("*.bak") + rules("!keep.bak")
+          assert not combined.is_ignored("keep.bak")
+          assert len(combined) == 2
+
+
+      # --- config and walker -------------------------------------------------------
+
+      def make(root, *paths):
+          for path in paths:
+              full = root / path
+              full.parent.mkdir(parents=True, exist_ok=True)
+              full.write_text(path)
+
+
+      def test_extra_ignore_comes_after_the_file(tmp_path):
+          (tmp_path / ".snapignore").write_text("*.bak\n!draft.tmp\n")
+          (tmp_path / "snap.toml").write_text('extra_ignore = ["!important.bak", "*.tmp"]\n')
+          r = load_rules(tmp_path)
+          assert r.is_ignored("old.bak")
+          assert not r.is_ignored("important.bak")
+          assert r.is_ignored("draft.tmp")
+
+
+      def test_collect_whole_tree(tmp_path):
+          make(
+              tmp_path,
+              "README.md",
+              "src/app.py",
+              "src/app.pyc",
+              "src/__pycache__/app.cpython-313.pyc",
+              "build/keep.txt",
+              "build/out.bin",
+              "dist/keep.txt",
+              "dist/pkg.whl",
+              "dist/sub/deep.txt",
+              "notes/private.md",
+              "notes/shared.md",
+              "docs/todo.txt",
+              "todo.txt",
+              "old.bak",
+              "important.bak",
+              "#scratch",
+              "a/x/y/z.gen",
+              "a/z.gen",
+              "b/z.gen",
+          )
+          (tmp_path / ".snapignore").write_text(
+              "# generated\n"
+              "*.pyc\n"
+              "__pycache__/\n"
+              "build/\n"
+              "!build/keep.txt\n"
+              "dist/*\n"
+              "!dist/keep.txt\n"
+              "notes/*\n"
+              "!notes/shared.md\n"
+              "/todo.txt\n"
+              "\\#scratch\n"
+              "a/**/z.gen\n"
+              "*.bak\n"
+          )
+          (tmp_path / "snap.toml").write_text('extra_ignore = [".*", "!important.bak"]\n')
+          assert collect(tmp_path) == [
+              ".snapignore",
+              "README.md",
+              "b/z.gen",
+              "dist/keep.txt",
+              "docs/todo.txt",
+              "important.bak",
+              "notes/shared.md",
+              "snap.toml",
+              "src/app.py",
+          ]
+  expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800

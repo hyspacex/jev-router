@@ -1,0 +1,27 @@
+id: h5-async-pool
+family: diagnosis
+description: >
+  An asyncio connection pool needs an acquire timeout and has a production
+  hang. The spec (docs/pool.md) requires FIFO hand-off with no barging, that a
+  waiter cancelled or timed out after being handed a connection or a slot
+  passes it on, that discarded connections and failed opens hand their slot
+  to the queue, and that the timeout covers queueing but not opening. The
+  existing "wake and retry" design cannot meet that, so patching the wake-up
+  calls and wrapping acquire in wait_for is not enough.
+prompt: >
+  `Pool.acquire` (and `Pool.connection`) need the `timeout` argument described
+  in `docs/pool.md`; the account service in `poolkit/service.py` already
+  passes one. Separately, in production the pool sometimes ends up with every
+  request stuck in `acquire` while it is below `max_size` or has idle
+  connections, usually after a burst of client disconnects. Please add the
+  timeout and fix the hang, and make the pool behave as `docs/pool.md`
+  describes.
+check:
+  command: [python, -m, pytest, -q, -p, no:cacheprovider, tests/]
+expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800
+validate:
+  visible_before: fail
+  partials: [quickfix]

@@ -1,0 +1,109 @@
+{
+ "kind": "claude_native_sessions",
+ "band": "hard",
+ "written": "2026-12-09T14:43:51-0800",
+ "cli_version": "2.1.340 (Claude Code)",
+ "arms": [
+  "claude-opus-5-5:low",
+  "claude-opus-5-5:medium",
+  "claude-opus-5-5:high",
+  "claude-opus-5-5:xhigh",
+  "claude-fable-5-2:low",
+  "claude-fable-5-2:medium",
+  "claude-fable-5-2:high",
+  "claude-fable-5-2:xhigh"
+ ],
+ "repeats": 1,
+ "seed": 11,
+ "wall_seconds": 1500,
+ "concurrency": 3,
+ "tasks": {
+  "h1-billing-proration": {
+   "path": "evals/reports/2026-12-09-claude-native/tasks/h1-billing-proration.yaml",
+   "sha256": "bc8270ac832a1aa4db8051a711ae740110166d7a0bdeeaf80a0b65fdd6be4d80"
+  },
+  "h2-incremental-build": {
+   "path": "evals/reports/2026-12-09-claude-native/tasks/h2-incremental-build.yaml",
+   "sha256": "dd79b6da3768a9f9e068dbdc17ba35c0ee0b685f06dd6039b91b5c83bc4668e7"
+  },
+  "h3-room-allocator": {
+   "path": "evals/reports/2026-12-09-claude-native/tasks/h3-room-allocator.yaml",
+   "sha256": "4072dfc1430b254e1e9deb2591d86a9e8181c12b1fb799386f11283e1ed97b9e"
+  },
+  "h4-ignore-spec": {
+   "path": "evals/reports/2026-12-09-claude-native/tasks/h4-ignore-spec.yaml",
+   "sha256": "7f04ebb9ccaede76e88bfcd2c22f18b86892f37f7dcdf02beccc8cb6d012b971"
+  },
+  "h5-async-pool": {
+   "path": "evals/reports/2026-12-09-claude-native/tasks/h5-async-pool.yaml",
+   "sha256": "6971e7d4625b56f22cf3922fd3c8fb4ea70cd0d8108e4f7410b188ff8be82252"
+  },
+  "h6-logstat-turns": {
+   "path": "evals/reports/2026-12-09-claude-native/tasks/h6-logstat-turns.yaml",
+   "sha256": "c9365d02432c99091327f9fa790cca02bbae424844eec75fede5aa4c27f7491a"
+  }
+ },
+ "broken_tasks": {},
+ "cells": 48,
+ "status": {
+  "passed": 26,
+  "failed": 0,
+  "capped": 0,
+  "error": 0
+ },
+ "unfinished": [
+  "hard/h3-room-allocator/claude-fable-5-2/xhigh/r0",
+  "hard/h3-room-allocator/claude-fable-5-2/low/r0",
+  "hard/h2-incremental-build/claude-fable-5-2/high/r0",
+  "hard/h6-logstat-turns/claude-opus-5-5/medium/r0",
+  "hard/h5-async-pool/claude-opus-5-5/high/r0",
+  "hard/h1-billing-proration/claude-opus-5-5/high/r0",
+  "hard/h1-billing-proration/claude-fable-5-2/medium/r0",
+  "hard/h2-incremental-build/claude-opus-5-5/medium/r0",
+  "hard/h3-room-allocator/claude-opus-5-5/xhigh/r0",
+  "hard/h6-logstat-turns/claude-fable-5-2/low/r0",
+  "hard/h1-billing-proration/claude-fable-5-2/high/r0",
+  "hard/h6-logstat-turns/claude-opus-5-5/low/r0",
+  "hard/h4-ignore-spec/claude-fable-5-2/high/r0",
+  "hard/h6-logstat-turns/claude-opus-5-5/xhigh/r0",
+  "hard/h2-incremental-build/claude-opus-5-5/xhigh/r0",
+  "hard/h2-incremental-build/claude-fable-5-2/low/r0",
+  "hard/h5-async-pool/claude-fable-5-2/medium/r0",
+  "hard/h5-async-pool/claude-opus-5-5/low/r0",
+  "hard/h6-logstat-turns/claude-fable-5-2/xhigh/r0",
+  "hard/h4-ignore-spec/claude-fable-5-2/medium/r0",
+  "hard/h5-async-pool/claude-opus-5-5/xhigh/r0",
+  "hard/h4-ignore-spec/claude-fable-5-2/low/r0"
+ ],
+ "quota_stop": "5-hour window at 79% > 70.0%",
+ "stop_thresholds": {
+  "session": 70.0,
+  "weekly": 14.0,
+  "fable": 20.0
+ },
+ "isolation_flags": [
+  "-p",
+  "--model",
+  "<model>",
+  "--effort",
+  "<effort>",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--safe-mode",
+  "--setting-sources",
+  "",
+  "--strict-mcp-config",
+  "--mcp-config",
+  "{\"mcpServers\":{}}",
+  "--disable-slash-commands",
+  "--tools",
+  "Bash,Read,Edit,Write,Glob,Grep",
+  "--permission-mode",
+  "bypassPermissions",
+  "--session-id",
+  "<uuid>"
+ ],
+ "cache": "evals/.cache/claude-native-2026-12-09",
+ "runner_sha256": "58bf9a8b60ae9c9308671126f01063b4e70052c081f468f0d8bddff3d0c41abc"
+}

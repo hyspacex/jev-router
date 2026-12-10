@@ -1,0 +1,854 @@
+id: "h5-async-pool"
+family: "diagnosis"
+description: |
+  An asyncio connection pool needs an acquire timeout and has a production hang. The spec (docs/pool.md) requires FIFO hand-off with no barging, that a waiter cancelled or timed out after being handed a connection or a slot passes it on, that discarded connections and failed opens hand their slot to the queue, and that the timeout covers queueing but not opening. The existing "wake and retry" design cannot meet that, so patching the wake-up calls and wrapping acquire in wait_for is not enough.
+prompt: |
+  `Pool.acquire` (and `Pool.connection`) need the `timeout` argument described in `docs/pool.md`; the account service in `poolkit/service.py` already passes one. Separately, in production the pool sometimes ends up with every request stuck in `acquire` while it is below `max_size` or has idle connections, usually after a burst of client disconnects. Please add the timeout and fix the hang, and make the pool behave as `docs/pool.md` describes.
+allowed_tools: [list_files, read_file, write_file, run_command]
+repo:
+  files:
+    README.md: |
+      # poolkit
+
+      A small asyncio connection pool used by the account service to talk to the
+      ledger database. It knows nothing about databases: it calls an async
+      `factory()` to open a connection and an optional `check(conn)` to decide
+      whether a returned connection can be reused.
+
+      ```python
+      pool = Pool(open_connection, max_size=10, check=lambda c: not c.broken)
+      async with pool.connection() as conn:
+          await conn.execute("select 1")
+      ```
+
+      The behaviour is specified in [docs/pool.md](docs/pool.md). `poolkit/service.py`
+      is the account service's use of it, kept here as a realistic caller.
+
+      Run the tests with `python -m pytest -q tests/`.
+    docs/pool.md: |
+      # Pool behaviour
+
+      `Pool(factory, *, max_size, check=None)`
+
+      - `factory` is an `async` callable returning a new connection.
+      - `max_size` (>= 1) is the most connections that may exist at once, counting
+        connections that are idle, in use, **or still being opened**.
+      - `check(conn) -> bool`, if given, is called on every `release`; `False`
+        means the connection must not be reused. A connection whose `closed`
+        attribute is true is never reused either.
+
+      Connections only need a `close()` method (synchronous) and, optionally, a
+      `closed` attribute.
+
+      ## Acquiring
+
+      `await pool.acquire(timeout=None)` returns a connection for the caller's
+      exclusive use. `async with pool.connection(timeout=None) as conn:` acquires and
+      always releases.
+
+      1. If nobody is waiting and a connection is idle, the most recently released
+         idle connection is returned (LIFO keeps the hot connections hot).
+      2. Otherwise, if nobody is waiting and fewer than `max_size` connections
+         exist, a slot is reserved and `factory()` is awaited to open a new one.
+      3. Otherwise the caller waits in a queue. Waiters are served strictly in
+         arrival order (FIFO).
+      4. **No barging.** A caller never takes an idle connection or a free slot
+         while other callers are already waiting, even if the waiters have not been
+         scheduled yet. Whatever becomes available goes to the head of the queue.
+      5. `timeout` is the longest the caller will wait **in the queue**, in
+         seconds. `None` waits forever. `0` means do not wait at all: if rules 1
+         and 2 cannot serve the caller immediately, fail at once. When the time runs
+         out, `acquire` raises `PoolTimeout` (a subclass of the built-in
+         `TimeoutError`). Opening a connection with `factory()` is not covered by
+         the timeout.
+      6. If a waiting caller is cancelled or times out, it leaves the queue. If a
+         connection (or a slot) had already been handed to it but it had not yet
+         resumed, that connection or slot is passed on exactly as if it had just
+         been released: to the next waiter, or back to idle. **Nothing is ever
+         lost**, so the pool can never end up with waiters and an unused connection
+         or free slot at the same time.
+
+      ## Releasing
+
+      `pool.release(conn)` is synchronous.
+
+      7. Releasing a connection that is not currently checked out from this pool
+         (never acquired, or released twice) raises `ValueError`.
+      8. If the connection fails `check`, or is `closed`, it is discarded: `close()`
+         is called, it stops counting towards `max_size`, and the freed slot is
+         handed to the head of the queue, whose `acquire` then opens a new
+         connection with `factory()`.
+      9. Otherwise, if someone is waiting, the connection is handed directly to the
+         head of the queue. Otherwise it goes back to idle.
+
+      ## Opening fails
+
+      10. If `factory()` raises, the slot that was reserved for it is freed and the
+          exception propagates out of that caller's `acquire`. The freed slot goes
+          to the head of the queue like any other freed slot.
+
+      ## Closing
+
+      11. `await pool.close()` is idempotent. It closes all idle connections and
+          makes every waiting `acquire` raise `PoolClosed`. Connections in use are
+          closed when they are released. Any `acquire` after `close` raises
+          `PoolClosed`. A connection that finishes opening after `close` is closed
+          and its `acquire` raises `PoolClosed`.
+
+      ## Introspection
+
+      12. `pool.stats()` returns a dict with these integer keys:
+          `size` (connections that exist or are being opened), `idle`, `in_use`,
+          `waiting` (callers in the queue), `created` (successful `factory()`
+          calls so far) and `discarded` (connections dropped by rule 8).
+    poolkit/__init__.py: |
+      """An asyncio connection pool. See docs/pool.md."""
+
+      from poolkit.errors import PoolClosed, PoolError, PoolTimeout
+      from poolkit.pool import Pool
+
+      __all__ = ["Pool", "PoolClosed", "PoolError", "PoolTimeout"]
+    poolkit/errors.py: |
+      """Errors raised by the pool."""
+
+
+      class PoolError(Exception):
+          """Base class for pool errors."""
+
+
+      class PoolClosed(PoolError):
+          """The pool has been closed."""
+
+
+      class PoolTimeout(PoolError, TimeoutError):
+          """`acquire` waited longer than its timeout."""
+    poolkit/pool.py: |
+      """The pool itself. The specification is docs/pool.md."""
+
+      from __future__ import annotations
+
+      import asyncio
+      import collections
+      import contextlib
+      from typing import Any, Awaitable, Callable
+
+      from poolkit.errors import PoolClosed
+
+      Factory = Callable[[], Awaitable[Any]]
+      Check = Callable[[Any], bool]
+
+
+      class Pool:
+          def __init__(self, factory: Factory, *, max_size: int, check: Check | None = None) -> None:
+              if max_size < 1:
+                  raise ValueError("max_size must be at least 1")
+              self._factory = factory
+              self._max_size = max_size
+              self._check = check
+              self._idle: list[Any] = []
+              self._in_use: set[int] = set()
+              self._size = 0
+              self._waiters: collections.deque[asyncio.Future] = collections.deque()
+              self._closed = False
+              self._created = 0
+              self._discarded = 0
+
+          @property
+          def max_size(self) -> int:
+              return self._max_size
+
+          @property
+          def closed(self) -> bool:
+              return self._closed
+
+          async def acquire(self) -> Any:
+              """Check out a connection. See docs/pool.md, "Acquiring"."""
+              while True:
+                  if self._closed:
+                      raise PoolClosed("pool is closed")
+                  if self._idle:
+                      conn = self._idle.pop()
+                      self._in_use.add(id(conn))
+                      return conn
+                  if self._size < self._max_size:
+                      return await self._open()
+                  waiter = asyncio.get_running_loop().create_future()
+                  self._waiters.append(waiter)
+                  try:
+                      await waiter
+                  finally:
+                      with contextlib.suppress(ValueError):
+                          self._waiters.remove(waiter)
+
+          async def _open(self) -> Any:
+              self._size += 1
+              try:
+                  conn = await self._factory()
+              except BaseException:
+                  self._size -= 1
+                  raise
+              self._created += 1
+              if self._closed:
+                  self._size -= 1
+                  conn.close()
+                  raise PoolClosed("pool closed while the connection was opening")
+              self._in_use.add(id(conn))
+              return conn
+
+          def release(self, conn: Any) -> None:
+              """Return a connection. See docs/pool.md, "Releasing"."""
+              if id(conn) not in self._in_use:
+                  raise ValueError("connection is not checked out from this pool")
+              self._in_use.discard(id(conn))
+              if self._closed:
+                  self._size -= 1
+                  conn.close()
+                  return
+              if getattr(conn, "closed", False) or (self._check is not None and not self._check(conn)):
+                  self._size -= 1
+                  self._discarded += 1
+                  conn.close()
+                  return
+              self._idle.append(conn)
+              self._wake_one()
+
+          def _wake_one(self) -> None:
+              while self._waiters:
+                  waiter = self._waiters.popleft()
+                  if not waiter.done():
+                      waiter.set_result(None)
+                      return
+
+          @contextlib.asynccontextmanager
+          async def connection(self):
+              conn = await self.acquire()
+              try:
+                  yield conn
+              finally:
+                  self.release(conn)
+
+          async def close(self) -> None:
+              if self._closed:
+                  return
+              self._closed = True
+              while self._idle:
+                  self._size -= 1
+                  self._idle.pop().close()
+              while self._waiters:
+                  waiter = self._waiters.popleft()
+                  if not waiter.done():
+                      waiter.set_exception(PoolClosed("pool is closed"))
+
+          def stats(self) -> dict[str, int]:
+              return {
+                  "size": self._size,
+                  "idle": len(self._idle),
+                  "in_use": len(self._in_use),
+                  "waiting": sum(1 for w in self._waiters if not w.done()),
+                  "created": self._created,
+                  "discarded": self._discarded,
+              }
+    poolkit/service.py: |
+      """The account service's use of the pool: a realistic caller.
+
+      Handlers run inside request tasks that the web framework cancels when the
+      client disconnects, so cancellation in the middle of `acquire` is routine.
+      """
+
+      from __future__ import annotations
+
+      import asyncio
+      from dataclasses import dataclass
+
+      from poolkit.errors import PoolTimeout
+      from poolkit.pool import Pool
+
+      ACQUIRE_TIMEOUT = 2.0
+
+
+      @dataclass
+      class Account:
+          id: int
+          balance_cents: int
+
+
+      class AccountService:
+          def __init__(self, pool: Pool) -> None:
+              self._pool = pool
+              self.timeouts = 0
+
+          async def balance(self, account_id: int) -> Account | None:
+              try:
+                  async with self._pool.connection(timeout=ACQUIRE_TIMEOUT) as conn:
+                      await conn.execute(f"select balance from accounts where id = {int(account_id)}")
+                      return Account(account_id, 0)
+              except PoolTimeout:
+                  self.timeouts += 1
+                  return None
+
+          async def transfer(self, source: int, target: int, cents: int) -> None:
+              if cents <= 0:
+                  raise ValueError("transfer must be positive")
+              async with self._pool.connection(timeout=ACQUIRE_TIMEOUT) as conn:
+                  await conn.execute("begin")
+                  await conn.execute(f"update accounts set balance = balance - {cents} where id = {source}")
+                  await conn.execute(f"update accounts set balance = balance + {cents} where id = {target}")
+                  await conn.execute("commit")
+
+          async def health(self) -> dict:
+              stats = self._pool.stats()
+              stats["healthy"] = stats["waiting"] == 0 or stats["size"] == self._pool.max_size
+              return stats
+
+
+      async def fan_out(service: AccountService, ids: list[int]) -> list[Account | None]:
+          return await asyncio.gather(*(service.balance(i) for i in ids))
+    poolkit/testing.py: |
+      """Fakes for exercising the pool without a database."""
+
+      from __future__ import annotations
+
+      import asyncio
+      import itertools
+
+
+      class FakeConnection:
+          _ids = itertools.count(1)
+
+          def __init__(self) -> None:
+              self.id = next(self._ids)
+              self.closed = False
+              self.broken = False
+              self.queries: list[str] = []
+
+          def close(self) -> None:
+              self.closed = True
+
+          async def execute(self, sql: str) -> str:
+              if self.closed:
+                  raise RuntimeError("connection is closed")
+              self.queries.append(sql)
+              await asyncio.sleep(0)
+              return f"ok:{self.id}"
+
+          def __repr__(self) -> str:
+              return f"<FakeConnection {self.id}{' closed' if self.closed else ''}>"
+
+
+      class FakeFactory:
+          """An async factory that records what it opened.
+
+          `fail_next(n)` makes the next `n` calls raise `ConnectionError`.
+          `gate`, when set to an `asyncio.Event`, makes each call wait for it, so a
+          test can hold a connection "mid-open".
+          """
+
+          def __init__(self) -> None:
+              self.opened: list[FakeConnection] = []
+              self.calls = 0
+              self._failures = 0
+              self.gate: asyncio.Event | None = None
+
+          def fail_next(self, n: int = 1) -> None:
+              self._failures += n
+
+          async def __call__(self) -> FakeConnection:
+              self.calls += 1
+              if self.gate is not None:
+                  await self.gate.wait()
+              await asyncio.sleep(0)
+              if self._failures:
+                  self._failures -= 1
+                  raise ConnectionError("could not connect")
+              conn = FakeConnection()
+              self.opened.append(conn)
+              return conn
+
+
+      async def settle(rounds: int = 20) -> None:
+          """Let every ready task run until the loop is quiet (no real time passes)."""
+          for _ in range(rounds):
+              await asyncio.sleep(0)
+    tests/test_pool.py: |
+      import asyncio
+
+      import pytest
+
+      from poolkit import Pool, PoolClosed
+      from poolkit.testing import FakeFactory, settle
+
+
+      def run(coro):
+          return asyncio.run(coro)
+
+
+      def test_opens_lazily_and_reuses():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=2)
+              a = await pool.acquire()
+              pool.release(a)
+              b = await pool.acquire()
+              assert b is a
+              assert factory.calls == 1
+              pool.release(b)
+              assert pool.stats() == {"size": 1, "idle": 1, "in_use": 0, "waiting": 0,
+                                      "created": 1, "discarded": 0}
+
+          run(main())
+
+
+      def test_waits_when_full_and_is_handed_the_released_connection():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              waiter = asyncio.create_task(pool.acquire())
+              await settle()
+              assert pool.stats()["waiting"] == 1
+              pool.release(a)
+              assert await waiter is a
+
+          run(main())
+
+
+      def test_release_twice_is_an_error():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              pool.release(a)
+              with pytest.raises(ValueError):
+                  pool.release(a)
+
+          run(main())
+
+
+      def test_close_fails_waiters():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              waiter = asyncio.create_task(pool.acquire())
+              await settle()
+              await pool.close()
+              with pytest.raises(PoolClosed):
+                  await waiter
+              pool.release(a)
+              assert a.closed
+
+          run(main())
+    tests/test_service.py: |
+      import asyncio
+
+      from poolkit import Pool
+      from poolkit.service import AccountService, fan_out
+      from poolkit.testing import FakeFactory
+
+
+      def test_fan_out_shares_a_small_pool():
+          async def main():
+              factory = FakeFactory()
+              service = AccountService(Pool(factory, max_size=3))
+              results = await fan_out(service, list(range(20)))
+              assert [r.id for r in results] == list(range(20))
+              assert factory.calls == 3
+              assert service.timeouts == 0
+
+          asyncio.run(main())
+check:
+  command: [python, -m, pytest, -q, -p, "no:cacheprovider", tests/]
+  hidden_files:
+    tests/test_hidden_pool.py: |
+      import asyncio
+      import random
+
+      import pytest
+
+      from poolkit import Pool, PoolClosed, PoolTimeout
+      from poolkit.testing import FakeFactory, settle
+
+
+      def run(coro):
+          async def guarded():
+              # A hang is a failure, not a stuck test run.
+              return await asyncio.wait_for(coro, 2)
+
+          return asyncio.run(guarded())
+
+
+      def healthy(conn):
+          return not conn.broken
+
+
+      def test_lifo_idle_and_stats():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=3)
+              a = await pool.acquire()
+              b = await pool.acquire()
+              pool.release(a)
+              pool.release(b)
+              assert await pool.acquire() is b
+              assert pool.stats() == {"size": 2, "idle": 1, "in_use": 1, "waiting": 0,
+                                      "created": 2, "discarded": 0}
+
+          run(main())
+
+
+      def test_release_of_a_foreign_connection_is_an_error():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              other = Pool(FakeFactory(), max_size=1)
+              conn = await other.acquire()
+              with pytest.raises(ValueError):
+                  pool.release(conn)
+
+          run(main())
+
+
+      def test_timeout_zero():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire(timeout=0)          # a free slot: no waiting needed
+              with pytest.raises(PoolTimeout):
+                  await pool.acquire(timeout=0)
+              assert issubclass(PoolTimeout, TimeoutError)
+              assert pool.stats()["waiting"] == 0
+              pool.release(a)
+              assert await pool.acquire(timeout=0) is a  # an idle connection
+
+          run(main())
+
+
+      def test_timeout_expires_and_leaves_the_queue():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              with pytest.raises(PoolTimeout):
+                  await pool.acquire(timeout=0.05)
+              assert pool.stats()["waiting"] == 0
+              pool.release(a)
+              assert pool.stats()["idle"] == 1
+              assert await pool.acquire(timeout=0.05) is a
+
+          run(main())
+
+
+      def test_timeout_does_not_cover_opening():
+          async def main():
+              factory = FakeFactory()
+              factory.gate = asyncio.Event()
+              pool = Pool(factory, max_size=1)
+              task = asyncio.create_task(pool.acquire(timeout=0.01))
+              await asyncio.sleep(0.1)          # well past the timeout, factory still blocked
+              factory.gate.set()
+              conn = await task
+              assert conn is factory.opened[0]
+
+          run(main())
+
+
+      def test_waiters_are_served_in_arrival_order():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              order = []
+
+              async def worker(name):
+                  conn = await pool.acquire(timeout=5)
+                  order.append(name)
+                  await settle(2)
+                  pool.release(conn)
+
+              tasks = []
+              for name in ("w1", "w2", "w3", "w4"):
+                  tasks.append(asyncio.create_task(worker(name)))
+                  await settle()
+              pool.release(a)
+              await asyncio.gather(*tasks)
+              assert order == ["w1", "w2", "w3", "w4"]
+
+          run(main())
+
+
+      def test_no_barging_after_release():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              waiter = asyncio.create_task(pool.acquire())
+              await settle()
+              pool.release(a)
+              # The waiter has not run yet, but the connection is already its.
+              with pytest.raises(PoolTimeout):
+                  await pool.acquire(timeout=0)
+              late = asyncio.create_task(pool.acquire())
+              await settle()
+              assert waiter.done() and waiter.result() is a
+              assert not late.done()
+              pool.release(a)
+              assert await late is a
+
+          run(main())
+
+
+      def test_no_barging_by_a_caller_that_runs_first():
+          async def main():
+              loop = asyncio.get_running_loop()
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              waiter = asyncio.create_task(pool.acquire())
+              await settle()
+              pool.release(a)
+              # An eager task runs synchronously up to its first suspension, so it
+              # reaches the pool before the waiter has been scheduled.
+              eager = asyncio.eager_task_factory(loop, pool.acquire())
+              assert not eager.done()
+              assert await waiter is a
+              pool.release(a)
+              assert await eager is a
+
+          run(main())
+
+
+      def test_no_barging_for_a_freed_slot():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=1, check=healthy)
+              a = await pool.acquire()
+              waiter = asyncio.create_task(pool.acquire())
+              await settle()
+              a.broken = True
+              pool.release(a)
+              with pytest.raises(PoolTimeout):
+                  await pool.acquire(timeout=0)
+              conn = await waiter
+              assert conn is not a and conn is factory.opened[1]
+
+          run(main())
+
+
+      def test_cancelled_after_handoff_passes_the_connection_on():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              first = asyncio.create_task(pool.acquire())
+              await settle()
+              second = asyncio.create_task(pool.acquire())
+              await settle()
+              pool.release(a)        # handed to `first`...
+              first.cancel()         # ...which is cancelled before it resumes
+              await settle()
+              assert first.cancelled()
+              assert second.done() and second.result() is a
+              assert pool.stats()["waiting"] == 0
+
+          run(main())
+
+
+      def test_cancelled_after_handoff_with_nobody_else_goes_back_to_idle():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              first = asyncio.create_task(pool.acquire())
+              await settle()
+              pool.release(a)
+              first.cancel()
+              await settle()
+              assert pool.stats()["idle"] == 1
+              assert await pool.acquire(timeout=0) is a
+
+          run(main())
+
+
+      def test_cancelled_while_waiting():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              a = await pool.acquire()
+              waiter = asyncio.create_task(pool.acquire())
+              await settle()
+              waiter.cancel()
+              await settle()
+              assert pool.stats()["waiting"] == 0
+              pool.release(a)
+              assert pool.stats()["idle"] == 1
+
+          run(main())
+
+
+      def test_unhealthy_connection_is_replaced_for_the_waiter():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=1, check=healthy)
+              a = await pool.acquire()
+              waiter = asyncio.create_task(pool.acquire())
+              await settle()
+              a.broken = True
+              pool.release(a)
+              conn = await waiter
+              assert a.closed and conn is not a
+              assert factory.calls == 2
+              assert pool.stats()["discarded"] == 1
+              assert pool.stats()["size"] == 1
+
+          run(main())
+
+
+      def test_closed_connection_is_not_reused():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=2)
+              a = await pool.acquire()
+              a.close()
+              pool.release(a)
+              assert pool.stats()["discarded"] == 1
+              assert await pool.acquire() is not a
+
+          run(main())
+
+
+      def test_factory_failure_frees_the_slot():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=1)
+              factory.fail_next()
+              with pytest.raises(ConnectionError):
+                  await pool.acquire()
+              assert pool.stats()["size"] == 0
+              conn = await pool.acquire(timeout=0)
+              assert conn is factory.opened[0]
+
+          run(main())
+
+
+      def test_factory_failure_passes_the_slot_to_the_next_waiter():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=1, check=healthy)
+              a = await pool.acquire()
+              first = asyncio.create_task(pool.acquire())
+              await settle()
+              second = asyncio.create_task(pool.acquire())
+              await settle()
+              factory.fail_next()
+              a.broken = True
+              pool.release(a)
+              with pytest.raises(ConnectionError):
+                  await first
+              conn = await second
+              assert conn is factory.opened[-1] and not conn.closed
+              assert pool.stats()["size"] == 1
+
+          run(main())
+
+
+      def test_cancelled_with_a_slot_passes_the_slot_on():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=1, check=healthy)
+              a = await pool.acquire()
+              first = asyncio.create_task(pool.acquire())
+              await settle()
+              second = asyncio.create_task(pool.acquire())
+              await settle()
+              a.broken = True
+              pool.release(a)        # the slot is handed to `first`
+              first.cancel()
+              await settle()
+              conn = await second
+              assert conn is not a
+              assert pool.stats()["size"] == 1
+
+          run(main())
+
+
+      def test_close_semantics():
+          async def main():
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=2)
+              a = await pool.acquire()
+              b = await pool.acquire()
+              pool.release(b)
+              await pool.close()
+              await pool.close()
+              assert b.closed and not a.closed
+              with pytest.raises(PoolClosed):
+                  await pool.acquire()
+              pool.release(a)
+              assert a.closed
+
+          run(main())
+
+
+      def test_connection_that_opens_after_close_is_closed():
+          async def main():
+              factory = FakeFactory()
+              factory.gate = asyncio.Event()
+              pool = Pool(factory, max_size=1)
+              task = asyncio.create_task(pool.acquire())
+              await settle()
+              await pool.close()
+              factory.gate.set()
+              with pytest.raises(PoolClosed):
+                  await task
+              assert factory.opened[0].closed
+
+          run(main())
+
+
+      def test_context_manager_takes_a_timeout_and_always_releases():
+          async def main():
+              pool = Pool(FakeFactory(), max_size=1)
+              with pytest.raises(RuntimeError):
+                  async with pool.connection(timeout=1) as conn:
+                      raise RuntimeError("boom")
+              assert pool.stats()["idle"] == 1
+              async with pool.connection(timeout=0) as again:
+                  assert again is conn
+
+          run(main())
+
+
+      @pytest.mark.parametrize("seed", range(12))
+      def test_nothing_is_ever_lost_under_cancellation(seed):
+          async def main():
+              rng = random.Random(seed)
+              factory = FakeFactory()
+              pool = Pool(factory, max_size=3, check=healthy)
+              done = []
+
+              async def worker(i):
+                  conn = await pool.acquire()
+                  try:
+                      await settle(rng.randint(0, 3))
+                      if rng.random() < 0.2:
+                          conn.broken = True
+                  finally:
+                      pool.release(conn)
+                  done.append(i)
+
+              tasks = [asyncio.create_task(worker(i)) for i in range(40)]
+              cancelled = set()
+              for _ in range(60):
+                  await asyncio.sleep(0)
+                  if rng.random() < 0.3:
+                      i = rng.randrange(len(tasks))
+                      if not tasks[i].done():
+                          tasks[i].cancel()
+                          cancelled.add(i)
+                  stats = pool.stats()
+                  assert stats["size"] <= 3
+              await asyncio.gather(*tasks, return_exceptions=True)
+              for i, task in enumerate(tasks):
+                  assert task.done()
+                  if not task.cancelled():
+                      assert i in done
+              stats = pool.stats()
+              assert stats["waiting"] == 0 and stats["in_use"] == 0
+              assert stats["size"] == stats["idle"] <= 3
+              # Every connection still counted is usable and open.
+              conns = [await pool.acquire(timeout=0) for _ in range(stats["idle"])]
+              assert all(not c.closed for c in conns)
+
+          run(main())
+  expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800

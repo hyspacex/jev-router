@@ -1,0 +1,23 @@
+id: h4-ignore-spec
+family: implementation
+description: >
+  Implement a .gitignore-like format from a written spec with many edge cases
+  (escapes, trailing spaces, CRLF, anchoring, `**`, bracket sets, last match
+  wins). The traps are the excluded-parent-directory rule, which a per-path
+  last-match implementation misses, and a config module whose comment says the
+  opposite of the spec about which rule list wins.
+prompt: >
+  `snapkit/ignore.py` is still the fnmatch-on-the-basename stand-in from the
+  prototype. Please replace it with a real implementation of the
+  `.snapignore` format as defined in `docs/IGNORE_FORMAT.md`, and make sure
+  `snap list` (the walker and config) follows that document end to end. Keep
+  the `IgnoreRules` interface the rest of snapkit uses.
+check:
+  command: [python, -m, pytest, -q, -p, no:cacheprovider, tests/]
+expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800
+validate:
+  visible_before: pass
+  partials: [noparents, noconfig]

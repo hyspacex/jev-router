@@ -1,0 +1,25 @@
+id: h3-room-allocator
+family: implementation
+description: >
+  Make a room allocator and a conflict counter scale from O(n*rooms) and
+  O(n^2) to roughly O(n log n) while keeping every documented tie-break. The
+  lowest-numbered-room-that-fits rule needs a real data structure: best-fit,
+  per-capacity buckets and pop-until-it-fits heaps are either wrong or still
+  too slow on an adversarial building.
+prompt: >
+  The nightly roombook job never finishes on a full quarter (about 100,000
+  meetings over 40,000 rooms, with any mix of room capacities):
+  `assign_rooms` in `roombook/allocate.py` and `count_conflicts` in
+  `roombook/conflicts.py` are far too slow. Make both fast enough to handle
+  that in a few seconds on a laptop, without changing any of their results;
+  the allocation rules are in the `assign_rooms` docstring and facilities
+  depends on them exactly.
+check:
+  command: [python, -m, pytest, -q, -p, no:cacheprovider, tests/]
+expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800
+validate:
+  visible_before: pass
+  partials: [buckets, popheap]

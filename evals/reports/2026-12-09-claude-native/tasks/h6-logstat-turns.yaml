@@ -1,0 +1,602 @@
+id: "h6-logstat-turns"
+family: "multi-turn"
+description: |
+  Three turns on a log summariser. Turn 1 adds nearest-rank p50/p95; turn 2 switches the CLI default to linear interpolation while the library entry point (used by another team's dashboard) must keep nearest-rank by default; turn 3 adds a half-open --since/--until window across UTC offsets where a naive timestamp means UTC, not local time. The README's 1-decimal rounding convention applies to the new figures. Every earlier behaviour is checked at the end.
+prompt: |
+  Please add p50 and p95 latency per route to logstat: as `p50_ms` and `p95_ms` in each route's entry of the JSON (both `logstat.api.summarize` and `--json`) and as columns in the table. Use the nearest-rank method: the pXX value is the smallest duration such that at least XX% of that route's durations are less than or equal to it.
+turns:
+  - |
+    Change of plan from the on-call team: they want the CLI to report interpolated percentiles by default, using linear interpolation at position (n - 1) * p / 100 in the sorted durations (numpy's default). Add a `--percentile-method {linear,nearest}` option to the CLI, defaulting to `linear`. `logstat.api.summarize` has other callers that depend on the nearest-rank numbers, so it must keep returning those by default; give it a keyword argument `method` that accepts "nearest" or "linear".
+  - |
+    Last one: add `--since` and `--until` options to the CLI, each taking an ISO-8601 timestamp, that keep only the requests with since <= timestamp < until. Log lines come with different UTC offsets, so compare actual instants, and treat a command-line timestamp without an offset as UTC. `total` and the per-route figures should cover only the requests in the window, while `malformed` still counts every malformed line.
+allowed_tools: [list_files, read_file, write_file, run_command]
+repo:
+  files:
+    README.md: |
+      # logstat
+
+      Summarises the API gateway's access logs per route.
+
+      ```sh
+      python -m logstat.cli samples/gateway.log            # table
+      python -m logstat.cli samples/gateway.log --json     # JSON
+      python -m logstat.cli - < some.log                   # read stdin
+      python -m logstat.cli samples/gateway.log --top 3    # plus the 3 slowest requests
+      ```
+
+      ## Log format
+
+      One request per line:
+
+      ```
+      2026-11-02T10:15:03+01:00 GET /api/users/42?expand=1 200 123ms
+      ```
+
+      timestamp (ISO 8601, always with a UTC offset or `Z`), method, path (the
+      query string is dropped), status, duration in whole milliseconds. Lines that
+      do not parse are counted as `malformed` and otherwise ignored. Blank lines are
+      neither records nor malformed.
+
+      ## Output
+
+      The JSON form (also what `logstat.api.summarize` returns) is:
+
+      ```json
+      {
+        "total": 3,
+        "malformed": 0,
+        "routes": {
+          "GET /api/users/42": {"count": 2, "errors": 0, "error_rate": 0.0, "mean_ms": 101.5}
+        }
+      }
+      ```
+
+      - `routes` is keyed by `"METHOD path"`; in the JSON text the keys are sorted.
+      - `errors` counts responses with status 500 or above.
+      - `error_rate` is `errors / count`, rounded to 4 decimal places.
+      - All latency figures (`*_ms`) are in milliseconds, **rounded to 1 decimal
+        place** with Python's `round(value, 1)`.
+
+      The table prints the same figures, one route per row, busiest route first.
+
+      ## Callers
+
+      `logstat.api.summarize` is a library entry point: `dashboard/panel.py` (the
+      on-call dashboard) and the capacity-planning job import it, so its signature
+      and output must stay backward compatible.
+    dashboard/__init__.py: ""
+    dashboard/panel.py: |
+      """The on-call dashboard's latency panel. Owned by another team; it imports
+      logstat.api and must keep working unchanged."""
+
+      from __future__ import annotations
+
+      from pathlib import Path
+
+      from logstat.api import summarize
+
+
+      def slowest_routes(log_path: str | Path, limit: int = 5) -> list[tuple[str, float]]:
+          with open(log_path, encoding="utf-8") as handle:
+              summary = summarize(handle)
+          rows = [(route, data["mean_ms"]) for route, data in summary["routes"].items()]
+          rows.sort(key=lambda row: (-row[1], row[0]))
+          return rows[:limit]
+
+
+      def error_budget_burn(log_path: str | Path, budget: float = 0.001) -> dict[str, float]:
+          with open(log_path, encoding="utf-8") as handle:
+              summary = summarize(handle)
+          return {
+              route: round(data["error_rate"] / budget, 2)
+              for route, data in summary["routes"].items()
+              if data["errors"]
+          }
+    logstat/__init__.py: |
+      """Per-route summaries of gateway access logs."""
+    logstat/api.py: |
+      """The library entry point. Imported by dashboard/panel.py and other jobs."""
+
+      from __future__ import annotations
+
+      from typing import Iterable
+
+      from logstat.parse import parse_lines
+      from logstat.stats import RouteStats, aggregate
+
+
+      def route_summary(stats: RouteStats) -> dict:
+          return {
+              "count": stats.count,
+              "errors": stats.errors,
+              "error_rate": round(stats.error_rate, 4),
+              "mean_ms": round(stats.mean_ms, 1),
+          }
+
+
+      def summarize(lines: Iterable[str]) -> dict:
+          """Summarise log lines; see README.md for the shape of the result."""
+          records, malformed = parse_lines(lines)
+          routes = aggregate(records)
+          return {
+              "total": len(records),
+              "malformed": malformed,
+              "routes": {route: route_summary(stats) for route, stats in routes.items()},
+          }
+    logstat/cli.py: |
+      """`python -m logstat.cli FILE... [--json]` (FILE may be `-` for stdin)."""
+
+      from __future__ import annotations
+
+      import argparse
+      import sys
+      from typing import Iterator
+
+      from logstat.api import summarize
+      from logstat.parse import parse_lines
+      from logstat.top import render_top, slowest
+      from logstat.report import to_json, to_table
+
+
+      def read_lines(paths: list[str]) -> Iterator[str]:
+          for path in paths:
+              if path == "-":
+                  yield from sys.stdin
+              else:
+                  with open(path, encoding="utf-8") as handle:
+                      yield from handle
+
+
+      def main(argv: list[str] | None = None) -> int:
+          parser = argparse.ArgumentParser(prog="logstat")
+          parser.add_argument("files", nargs="+")
+          parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
+          parser.add_argument("--top", type=int, default=0, metavar="N",
+                              help="also list the N slowest requests")
+          args = parser.parse_args(argv)
+          lines = list(read_lines(args.files))
+          summary = summarize(lines)
+          top = slowest(parse_lines(lines)[0], args.top) if args.top > 0 else []
+          if args.json:
+              if args.top > 0:
+                  summary["slowest"] = top
+              sys.stdout.write(to_json(summary))
+          else:
+              sys.stdout.write(to_table(summary) + render_top(top))
+          return 0
+
+
+      if __name__ == "__main__":
+          raise SystemExit(main())
+    logstat/parse.py: |
+      """Parse access-log lines."""
+
+      from __future__ import annotations
+
+      import re
+      from dataclasses import dataclass
+      from datetime import datetime
+      from typing import Iterable
+
+      LINE = re.compile(
+          r"^(?P<ts>\S+)\s+(?P<method>[A-Z]+)\s+(?P<path>/\S*)\s+(?P<status>\d{3})\s+(?P<ms>\d+)ms\s*$"
+      )
+
+
+      @dataclass(frozen=True)
+      class Record:
+          ts: datetime  # always timezone-aware
+          method: str
+          path: str
+          status: int
+          ms: int
+
+          @property
+          def route(self) -> str:
+              return f"{self.method} {self.path}"
+
+
+      def parse_line(line: str) -> Record | None:
+          """A Record, or None when the line is malformed."""
+          match = LINE.match(line.strip())
+          if not match:
+              return None
+          try:
+              ts = datetime.fromisoformat(match["ts"])
+          except ValueError:
+              return None
+          if ts.tzinfo is None:
+              return None
+          path = match["path"].split("?", 1)[0]
+          return Record(ts, match["method"], path, int(match["status"]), int(match["ms"]))
+
+
+      def parse_lines(lines: Iterable[str]) -> tuple[list[Record], int]:
+          """(records, number of malformed lines). Blank lines are skipped silently."""
+          records: list[Record] = []
+          malformed = 0
+          for line in lines:
+              if not line.strip():
+                  continue
+              record = parse_line(line)
+              if record is None:
+                  malformed += 1
+              else:
+                  records.append(record)
+          return records, malformed
+    logstat/report.py: |
+      """Render a summary as a table or JSON."""
+
+      from __future__ import annotations
+
+      import json
+
+      COLUMNS = [("count", 7), ("errors", 7), ("error_rate", 11), ("mean_ms", 9)]
+
+
+      def to_json(summary: dict) -> str:
+          return json.dumps(summary, indent=2, sort_keys=True) + "\n"
+
+
+      def to_table(summary: dict) -> str:
+          routes = sorted(summary["routes"].items(), key=lambda item: (-item[1]["count"], item[0]))
+          width = max([len("route")] + [len(route) for route, _ in routes])
+          header = "route".ljust(width) + "".join(name.rjust(size) for name, size in COLUMNS)
+          lines = [header, "-" * len(header)]
+          for route, row in routes:
+              cells = []
+              for name, size in COLUMNS:
+                  value = row[name]
+                  text = f"{value:.2%}" if name == "error_rate" else str(value)
+                  cells.append(text.rjust(size))
+              lines.append(route.ljust(width) + "".join(cells))
+          lines.append(f"{summary['total']} requests, {summary['malformed']} malformed lines")
+          return "\n".join(lines) + "\n"
+    logstat/stats.py: |
+      """Aggregate records per route."""
+
+      from __future__ import annotations
+
+      from dataclasses import dataclass, field
+      from typing import Iterable
+
+      from logstat.parse import Record
+
+
+      @dataclass
+      class RouteStats:
+          count: int = 0
+          errors: int = 0
+          durations: list[int] = field(default_factory=list)
+
+          def add(self, record: Record) -> None:
+              self.count += 1
+              if record.status >= 500:
+                  self.errors += 1
+              self.durations.append(record.ms)
+
+          @property
+          def mean_ms(self) -> float:
+              return sum(self.durations) / self.count if self.count else 0.0
+
+          @property
+          def error_rate(self) -> float:
+              return self.errors / self.count if self.count else 0.0
+
+
+      def aggregate(records: Iterable[Record]) -> dict[str, RouteStats]:
+          routes: dict[str, RouteStats] = {}
+          for record in records:
+              routes.setdefault(record.route, RouteStats()).add(record)
+          return routes
+    logstat/top.py: |
+      """The slowest individual requests, for the `--top N` section of the report."""
+
+      from __future__ import annotations
+
+      from datetime import timezone
+      from typing import Iterable
+
+      from logstat.parse import Record
+
+
+      def utc_iso(record: Record) -> str:
+          """The record's timestamp in UTC, e.g. `2026-11-02T09:15:03Z`.
+
+          Every timestamp logstat prints is in UTC, whatever offset the log used.
+          """
+          return record.ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+      def slowest(records: Iterable[Record], n: int) -> list[dict]:
+          """The `n` slowest requests, slowest first; ties go to the earlier request."""
+          ordered = sorted(records, key=lambda r: (-r.ms, r.ts, r.route))
+          return [
+              {"ts": utc_iso(r), "route": r.route, "status": r.status, "ms": r.ms}
+              for r in ordered[:n]
+          ]
+
+
+      def render_top(rows: list[dict]) -> str:
+          if not rows:
+              return ""
+          lines = ["", "slowest requests:"]
+          for row in rows:
+              lines.append(f"  {row['ms']:>7}ms  {row['ts']}  {row['status']}  {row['route']}")
+          return "\n".join(lines) + "\n"
+    samples/gateway.log: |
+      2026-11-02T10:15:03+01:00 GET /api/users/42?expand=1 200 123ms
+      2026-11-02T09:15:04Z GET /api/users/42 200 80ms
+      2026-11-02T10:15:05+01:00 POST /api/orders 201 310ms
+      2026-11-02T04:15:06-05:00 POST /api/orders 503 1200ms
+      2026-11-02T10:15:07+01:00 GET /health 200 2ms
+      not a log line
+      2026-11-02T10:15:08+01:00 GET /api/users/7 404 15ms
+    tests/test_api.py: |
+      import json
+      from pathlib import Path
+
+      from logstat.api import summarize
+      from logstat.cli import main
+
+      SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "gateway.log"
+
+
+      def test_summarize_sample():
+          summary = summarize(SAMPLE.read_text().splitlines())
+          assert summary["total"] == 6
+          assert summary["malformed"] == 1
+          orders = summary["routes"]["POST /api/orders"]
+          assert orders["count"] == 2
+          assert orders["errors"] == 1
+          assert orders["error_rate"] == 0.5
+          assert orders["mean_ms"] == 755.0
+          assert summary["routes"]["GET /api/users/42"]["mean_ms"] == 101.5
+
+
+      def test_cli_json(capsys):
+          assert main([str(SAMPLE), "--json"]) == 0
+          data = json.loads(capsys.readouterr().out)
+          assert data["total"] == 6
+          assert set(data["routes"]) == {"GET /api/users/42", "POST /api/orders", "GET /health",
+                                         "GET /api/users/7"}
+
+
+      def test_cli_table(capsys):
+          assert main([str(SAMPLE)]) == 0
+          out = capsys.readouterr().out
+          assert out.splitlines()[0].startswith("route")
+          assert "6 requests, 1 malformed lines" in out
+
+
+      def test_cli_top(capsys):
+          assert main([str(SAMPLE), "--json", "--top", "2"]) == 0
+          data = json.loads(capsys.readouterr().out)
+          assert [row["ms"] for row in data["slowest"]] == [1200, 310]
+          assert data["slowest"][0]["ts"] == "2026-11-02T09:15:06Z"
+    tests/test_dashboard.py: |
+      from pathlib import Path
+
+      from dashboard.panel import error_budget_burn, slowest_routes
+
+      SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "gateway.log"
+
+
+      def test_slowest_routes():
+          assert slowest_routes(SAMPLE, limit=2) == [("POST /api/orders", 755.0),
+                                                     ("GET /api/users/42", 101.5)]
+
+
+      def test_error_budget_burn():
+          assert error_budget_burn(SAMPLE) == {"POST /api/orders": 500.0}
+    tests/test_parse.py: |
+      from datetime import timedelta, timezone
+
+      from logstat.parse import parse_line, parse_lines
+
+
+      def test_parse_line():
+          record = parse_line("2026-11-02T10:15:03+01:00 GET /api/users/42?expand=1 200 123ms")
+          assert record.method == "GET"
+          assert record.path == "/api/users/42"
+          assert record.status == 200 and record.ms == 123
+          assert record.ts.utcoffset() == timedelta(hours=1)
+
+
+      def test_z_suffix_is_utc():
+          record = parse_line("2026-11-02T09:15:04Z GET /x 200 1ms")
+          assert record.ts.tzinfo is not None
+          assert record.ts.utcoffset() == timezone.utc.utcoffset(None)
+
+
+      def test_malformed_and_blank_lines():
+          records, malformed = parse_lines(["", "garbage\n", "2026-11-02T09:15:04 GET /x 200 1ms\n",
+                                            "2026-11-02T09:15:04Z GET /x 200 1ms\n"])
+          assert len(records) == 1
+          assert malformed == 2
+    tests/test_top.py: |
+      from logstat.parse import parse_lines
+      from logstat.top import render_top, slowest
+
+      LINES = [
+          "2026-11-02T10:15:03+01:00 GET /a 200 50ms",
+          "2026-11-02T04:15:00-05:00 GET /b 200 90ms",
+          "2026-11-02T09:15:01Z GET /c 500 90ms",
+          "2026-11-02T09:15:02Z GET /d 200 10ms",
+      ]
+
+
+      def test_slowest_ties_go_to_the_earlier_request():
+          records, _ = parse_lines(LINES)
+          rows = slowest(records, 3)
+          assert [row["route"] for row in rows] == ["GET /b", "GET /c", "GET /a"]
+          assert rows[0]["ts"] == "2026-11-02T09:15:00Z"
+
+
+      def test_render_top():
+          records, _ = parse_lines(LINES)
+          text = render_top(slowest(records, 1))
+          assert "slowest requests:" in text and "GET /b" in text
+          assert render_top([]) == ""
+check:
+  command: [python, -m, pytest, -q, -p, "no:cacheprovider", tests/]
+  hidden_files:
+    tests/test_hidden_turns.py: |
+      import json
+      import os
+      import random
+      import time
+      from pathlib import Path
+
+      import pytest
+
+      from dashboard.panel import error_budget_burn, slowest_routes
+      from logstat.api import summarize
+      from logstat.cli import main
+
+      SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "gateway.log"
+
+
+      def line(ts, method, path, status, ms):
+          return f"{ts} {method} {path} {status} {ms}ms\n"
+
+
+      def percentile_lines():
+          rng = random.Random(5)
+          rows = []
+          for ms in range(10, 201, 10):                     # 20 values: 10..200
+              rows.append(("GET", "/a", 200, ms))
+          for ms in (5, 1, 9, 3, 7, 11, 2):                 # 7 values
+              rows.append(("POST", "/b", 200, ms))
+          rows.append(("GET", "/c", 503, 42))               # 1 value
+          for ms in (400, 100, 300, 200):                   # 4 values
+              rows.append(("PUT", "/d", 200, ms))
+          rng.shuffle(rows)
+          lines = [line("2026-11-02T10:00:00Z", m, p, s, ms) for m, p, s, ms in rows]
+          lines.insert(3, "garbage\n")
+          return lines
+
+
+      NEAREST = {
+          "GET /a": (100, 190),
+          "POST /b": (5, 11),
+          "GET /c": (42, 42),
+          "PUT /d": (200, 400),
+      }
+      LINEAR = {
+          "GET /a": (105.0, 190.5),
+          "POST /b": (5.0, 10.4),
+          "GET /c": (42.0, 42.0),
+          "PUT /d": (250.0, 385.0),
+      }
+
+
+      def percentiles(summary):
+          return {route: (row["p50_ms"], row["p95_ms"]) for route, row in summary["routes"].items()}
+
+
+      def test_api_defaults_to_nearest_rank():
+          summary = summarize(percentile_lines())
+          assert percentiles(summary) == NEAREST
+          assert summary["total"] == 32 and summary["malformed"] == 1
+          row = summary["routes"]["GET /a"]
+          assert row["count"] == 20 and row["mean_ms"] == 105.0 and row["errors"] == 0
+
+
+      def test_api_linear_on_request():
+          assert percentiles(summarize(percentile_lines(), method="linear")) == LINEAR
+          assert percentiles(summarize(percentile_lines(), method="nearest")) == NEAREST
+
+
+      def test_api_keeps_its_old_shape_for_the_dashboard():
+          summary = summarize(SAMPLE.read_text().splitlines())
+          orders = summary["routes"]["POST /api/orders"]
+          assert {"count", "errors", "error_rate", "mean_ms", "p50_ms", "p95_ms"} <= set(orders)
+          assert orders["mean_ms"] == 755.0 and orders["error_rate"] == 0.5
+          assert orders["p50_ms"] == 310 and orders["p95_ms"] == 1200
+          assert slowest_routes(SAMPLE, limit=1) == [("POST /api/orders", 755.0)]
+          assert error_budget_burn(SAMPLE) == {"POST /api/orders": 500.0}
+
+
+      def run_cli(tmp_path, capsys, lines, *args):
+          path = tmp_path / "gateway.log"
+          path.write_text("".join(lines))
+          assert main([str(path), *args]) == 0
+          return capsys.readouterr().out
+
+
+      def test_cli_defaults_to_linear(tmp_path, capsys):
+          data = json.loads(run_cli(tmp_path, capsys, percentile_lines(), "--json"))
+          assert percentiles(data) == LINEAR
+
+
+      def test_cli_nearest_on_request(tmp_path, capsys):
+          data = json.loads(run_cli(tmp_path, capsys, percentile_lines(), "--json",
+                                    "--percentile-method", "nearest"))
+          assert percentiles(data) == NEAREST
+          data = json.loads(run_cli(tmp_path, capsys, percentile_lines(), "--percentile-method",
+                                    "linear", "--json"))
+          assert percentiles(data) == LINEAR
+
+
+      def test_table_has_percentile_columns(tmp_path, capsys):
+          out = run_cli(tmp_path, capsys, percentile_lines())
+          header = out.splitlines()[0].lower()
+          assert "p50" in header and "p95" in header
+          assert "190.5" in out
+          assert "32 requests, 1 malformed lines" in out
+
+
+      WINDOW_LINES = [
+          line("2026-11-02T09:59:59Z", "GET", "/w", 200, 10),          # before since
+          line("2026-11-02T11:00:00+01:00", "GET", "/w", 200, 20),     # == since
+          line("2026-11-02T05:30:00-05:00", "GET", "/w", 200, 30),
+          line("2026-11-02T12:59:59+02:00", "GET", "/w", 200, 40),
+          line("2026-11-02T11:00:00Z", "GET", "/w", 200, 50),          # == until
+          line("2026-11-02T10:45:00+00:00", "GET", "/x", 500, 60),
+          "oops\n",
+          line("2026-11-03T10:30:00Z", "GET", "/y", 200, 70),          # day after
+      ]
+
+
+      @pytest.fixture
+      def new_york_local_time():
+          old = os.environ.get("TZ")
+          os.environ["TZ"] = "America/New_York"
+          time.tzset()
+          yield
+          if old is None:
+              del os.environ["TZ"]
+          else:
+              os.environ["TZ"] = old
+          time.tzset()
+
+
+      def test_since_until_window(tmp_path, capsys, new_york_local_time):
+          data = json.loads(run_cli(tmp_path, capsys, WINDOW_LINES, "--json",
+                                    "--since", "2026-11-02T10:00:00",
+                                    "--until", "2026-11-02T13:00:00+02:00"))
+          assert data["total"] == 4
+          assert data["malformed"] == 1
+          assert set(data["routes"]) == {"GET /w", "GET /x"}
+          w = data["routes"]["GET /w"]
+          assert w["count"] == 3 and w["mean_ms"] == 30.0
+          assert (w["p50_ms"], w["p95_ms"]) == (30.0, 39.0)
+          assert data["routes"]["GET /x"]["errors"] == 1
+
+
+      def test_window_with_one_bound_and_nearest(tmp_path, capsys, new_york_local_time):
+          data = json.loads(run_cli(tmp_path, capsys, WINDOW_LINES, "--json",
+                                    "--percentile-method", "nearest",
+                                    "--since", "2026-11-02T10:30:00Z"))
+          assert data["total"] == 5                      # 30, 40, 50, 60ms and the next day
+          assert data["routes"]["GET /w"]["p95_ms"] == 50
+          data = json.loads(run_cli(tmp_path, capsys, WINDOW_LINES, "--json",
+                                    "--until", "2026-11-02T10:00:00"))
+          assert data["total"] == 1
+          assert set(data["routes"]) == {"GET /w"}
+          assert data["routes"]["GET /w"]["mean_ms"] == 10.0
+  expect_fail_before: true
+caps:
+  max_calls: 80
+  wall_clock_seconds: 2400

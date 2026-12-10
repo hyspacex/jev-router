@@ -1,0 +1,26 @@
+id: h1-billing-proration
+family: diagnosis
+description: >
+  A wrong upgrade invoice has two interacting causes in different modules
+  (billing periods that drift after a clamped short month, and an
+  inclusive day count with a comment defending it); fixing either alone still
+  fails. Three more departures from the README rules (banker's rounding where
+  finance wants halves away from zero, tax rounded on the subtotal under a
+  comment calling that fairer, and "$-1.00" formatting) are not covered by
+  the visible test.
+prompt: >
+  Finance says the upgrade invoice we generated for acme (anchored on Jan 31,
+  Basic to Pro on March 10) is wrong; there's a failing test for it in
+  `tests/test_invoice.py`, with the amount they confirmed by hand. Please find
+  out why and fix it without changing the test. Finance's rules are in
+  README.md, and I'd like the billing code to follow them everywhere, not just
+  for this one invoice.
+check:
+  command: [python, -m, pytest, -q, -p, no:cacheprovider, tests/]
+expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800
+validate:
+  visible_before: fail
+  partials: [quick, notax, nomoney]

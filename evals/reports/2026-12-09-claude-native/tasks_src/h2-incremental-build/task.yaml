@@ -1,0 +1,24 @@
+id: h2-incremental-build
+family: diagnosis
+description: >
+  An incremental build tool leaves outputs stale. Two layers cause it (a
+  digest memo that outlives a build, and fingerprints planned for every
+  target before any of them runs); fixing one still fails. docs/DESIGN.md
+  also requires early cutoff (so "rebuild dependents when a dep ran" is
+  wrong), hashing each file at most once per build (so dropping the memo is
+  wrong), deps built in listed order (the code sorts them), and a cache that
+  is saved after each success and forgets a failed target.
+prompt: >
+  After editing a source file, `kiln watch` / `kiln build` sometimes leaves
+  downstream outputs stale; `tests/test_builder.py` has failing tests that
+  show it. Please fix the builder so that incremental builds behave the way
+  `docs/DESIGN.md` describes. Don't change the tests.
+check:
+  command: [python, -m, pytest, -q, -p, no:cacheprovider, tests/]
+expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800
+validate:
+  visible_before: fail
+  partials: [quick, propagate, nomemo]

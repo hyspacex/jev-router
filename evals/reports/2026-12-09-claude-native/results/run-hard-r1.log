@@ -1,0 +1,29 @@
+48 cells to run, concurrency 3, 2.1.340 (Claude Code), base /var/folders/9h/nn1brkj55kl90hh2_13xq71r0000gn/T/claude-native-swii9b74
+[1/48] passed  hard/h1-billing-proration/claude-fable-5-2/low/r0                 35.3s $0.304 out=3161 turns=4 
+[2/48] passed  hard/h4-ignore-spec/claude-opus-5-5/low/r0                        70.7s $0.308 out=8627 turns=5 
+[3/48] passed  hard/h3-room-allocator/claude-opus-5-5/medium/r0                  73.0s $0.286 out=7960 turns=9 
+[4/48] passed  hard/h2-incremental-build/claude-fable-5-2/medium/r0              46.0s $0.379 out=4074 turns=5 
+[5/48] passed  hard/h2-incremental-build/claude-opus-5-5/high/r0                 41.4s $0.230 out=4851 turns=8 
+[6/48] passed  hard/h2-incremental-build/claude-opus-5-5/low/r0                  14.8s $0.084 out=1611 turns=4 
+[7/48] passed  hard/h1-billing-proration/claude-opus-5-5/xhigh/r0                57.3s $0.272 out=6793 turns=10 
+[8/48] passed  hard/h6-logstat-turns/claude-fable-5-2/high/r0                   174.6s $1.260 out=19434 turns=9 
+[9/48] passed  hard/h3-room-allocator/claude-fable-5-2/high/r0                  215.5s $1.260 out=19046 turns=13 
+[10/48] passed  hard/h6-logstat-turns/claude-opus-5-5/high/r0                    155.3s $0.694 out=19338 turns=18 
+[11/48] passed  hard/h6-logstat-turns/claude-fable-5-2/medium/r0                 115.0s $0.863 out=12604 turns=8 
+[12/48] passed  hard/h4-ignore-spec/claude-opus-5-5/high/r0                      251.7s $1.005 out=30979 turns=15 
+[13/48] passed  hard/h3-room-allocator/claude-fable-5-2/medium/r0                 71.5s $0.467 out=6667 turns=5 
+[14/48] passed  hard/h2-incremental-build/claude-fable-5-2/xhigh/r0              306.9s $1.988 out=31019 turns=13 
+[15/48] passed  hard/h1-billing-proration/claude-fable-5-2/xhigh/r0              130.3s $0.930 out=13422 turns=14 
+[16/48] passed  hard/h5-async-pool/claude-fable-5-2/low/r0                        85.5s $0.595 out=8763 turns=4 
+[17/48] passed  hard/h1-billing-proration/claude-opus-5-5/medium/r0               32.0s $0.159 out=3639 turns=5 
+[18/48] passed  hard/h3-room-allocator/claude-opus-5-5/high/r0                    89.9s $0.345 out=9580 turns=8 
+[19/48] passed  hard/h5-async-pool/claude-opus-5-5/medium/r0                     304.4s $0.588 out=17183 turns=14 
+[20/48] passed  hard/h3-room-allocator/claude-opus-5-5/low/r0                     37.4s $0.146 out=4157 turns=5 
+[21/48] passed  hard/h1-billing-proration/claude-opus-5-5/low/r0                  21.4s $0.118 out=2524 turns=4 
+[22/48] passed  hard/h4-ignore-spec/claude-opus-5-5/medium/r0                    134.8s $0.534 out=15765 turns=8 
+[23/48] passed  hard/h4-ignore-spec/claude-opus-5-5/xhigh/r0                     584.0s $1.904 out=57586 turns=24 
+[24/48] passed  hard/h5-async-pool/claude-fable-5-2/high/r0                      266.6s $1.532 out=24892 turns=8 
+QUOTA STOP: 5-hour window at 79% > 70.0%; no new cells will start
+[25/48] passed  hard/h5-async-pool/claude-fable-5-2/xhigh/r0                    1010.8s $5.440 out=87721 turns=22 
+[26/48] passed  hard/h4-ignore-spec/claude-fable-5-2/xhigh/r0                   1371.9s $6.245 out=95823 turns=37 
+FINISHED 26 cells, 22 not started (quota stop: 5-hour window at 79% > 70.0%)

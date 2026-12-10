@@ -1,0 +1,2 @@
+extra_ignore = ["*.bak", ".DS_Store"]
+compression = "gz"

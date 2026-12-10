@@ -9,6 +9,7 @@ them. Live scripts spend provider quota; reply text stays in the git-ignored
 
 | Report | Question | Outcome |
 | --- | --- | --- |
+| [2026-12-09 Claude and Gemini native lanes](2026-12-09-claude-native/SUMMARY.md) | Where do Opus 5.5, Fable 5.2 and the Gemini 4 models belong in the native lanes? | 26 Claude Code sessions all passed, so effort and Fable bought cost, not passes; the run stopped at the quota guard. Opus keeps its lanes, Fable high is the escalation rung, Hydrogen takes the volume lanes, Neon leads design, Opus leads writing, and Carbon replaces Argon. Gemini placed from public evidence. |
 | [2026-11-19 GPT-6.2 Astra and Sol](2026-11-19-gpt-6-2/SUMMARY.md) | Do GPT-6.2 Astra and Sol earn places in the pool, lane by lane? | Astra 6.2 takes the default and hardest routes by owner decision; Sol 6.2 low leads the moderate-text fallbacks; both join hard-work as equivalents. |
 | [2026-10-27 DeepSeek rerun](2026-10-27-deepseek-rerun/SUMMARY.md) | Does DeepSeek V4.1 Flash 1017 beat GLM-5.3 on easy and moderate text when reasoning, grading and load are fair? | No change: level on quality, slower because it always reasons. |
 | [2026-10-27 model refresh](2026-10-27-model-refresh/SUMMARY.md) | Do DeepSeek 1017 or GPT-6.1 Sol earn a place in the pool? | Sol 6.1 low added as a moderate-text fallback. Its DeepSeek part is re-examined by the rerun. |

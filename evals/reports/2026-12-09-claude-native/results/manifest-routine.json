@@ -1,0 +1,159 @@
+{
+ "kind": "claude_native_sessions",
+ "band": "routine",
+ "written": "2026-12-09T14:44:01-0800",
+ "cli_version": "2.1.340 (Claude Code)",
+ "arms": [
+  "claude-opus-5-5:low",
+  "claude-opus-5-5:medium",
+  "claude-opus-5-5:high",
+  "claude-opus-5-5:xhigh",
+  "claude-fable-5-2:low",
+  "claude-fable-5-2:medium",
+  "claude-fable-5-2:high",
+  "claude-fable-5-2:xhigh"
+ ],
+ "repeats": 1,
+ "seed": 11,
+ "wall_seconds": 600,
+ "concurrency": 3,
+ "tasks": {
+  "mechanical-rename": {
+   "path": "evals/session_tasks/01-mechanical-rename.yaml",
+   "sha256": "6cc895950439da9f32e20f47afc7231d1788de9d894a9fc998f1fb97bf5c4bca"
+  },
+  "mechanical-transform": {
+   "path": "evals/session_tasks/02-mechanical-transform.yaml",
+   "sha256": "bdfd6ae7b7efaf9b6ce90616a5e02cca4c4af5a267370ca748d6d194dbe0fa77"
+  },
+  "implementation-csv": {
+   "path": "evals/session_tasks/03-implementation-csv.yaml",
+   "sha256": "bd331165ed5422e0fecfc8e3339e1270b69e79701d250fa33c1392d46df8b4b1"
+  },
+  "implementation-money": {
+   "path": "evals/session_tasks/04-implementation-money.yaml",
+   "sha256": "6fcc3587d08d302159a87d62263f8365324894ad29b9f4b4c7a9b5d52729d87d"
+  },
+  "diagnosis-interacting": {
+   "path": "evals/session_tasks/05-diagnosis-interacting.yaml",
+   "sha256": "f340bbc90f1a2d459ccb532fb85374b6636bfb28abfc00be90112c85d1967620"
+  },
+  "context-growth-audit": {
+   "path": "evals/session_tasks/06-context-growth-audit.yaml",
+   "sha256": "17bcef4adbd4d40ddebb60e33fdc9d7ef631a8ff253b710865150d874e3985bc"
+  },
+  "multi-turn-ladder": {
+   "path": "evals/session_tasks/07-multi-turn-ladder.yaml",
+   "sha256": "20dc34d7192242ef62ff96e3d55a1c7d8ef6fe805608137d07f992cbc943e78b"
+  },
+  "environment-missing": {
+   "path": "evals/session_tasks/08-environment-missing.yaml",
+   "sha256": "f6793fabca0d54a2912bf0ef345a25389696835f6af6f3e11b3214102c6ca34c"
+  }
+ },
+ "broken_tasks": {},
+ "cells": 64,
+ "status": {
+  "passed": 0,
+  "failed": 0,
+  "capped": 0,
+  "error": 0
+ },
+ "unfinished": [
+  "routine/implementation-csv/claude-fable-5-2/medium/r0",
+  "routine/implementation-money/claude-fable-5-2/xhigh/r0",
+  "routine/implementation-csv/claude-fable-5-2/low/r0",
+  "routine/context-growth-audit/claude-fable-5-2/high/r0",
+  "routine/mechanical-transform/claude-opus-5-5/low/r0",
+  "routine/context-growth-audit/claude-fable-5-2/xhigh/r0",
+  "routine/context-growth-audit/claude-opus-5-5/medium/r0",
+  "routine/multi-turn-ladder/claude-fable-5-2/low/r0",
+  "routine/implementation-money/claude-opus-5-5/high/r0",
+  "routine/multi-turn-ladder/claude-opus-5-5/high/r0",
+  "routine/mechanical-transform/claude-fable-5-2/medium/r0",
+  "routine/implementation-csv/claude-opus-5-5/medium/r0",
+  "routine/environment-missing/claude-opus-5-5/high/r0",
+  "routine/implementation-csv/claude-fable-5-2/high/r0",
+  "routine/multi-turn-ladder/claude-fable-5-2/medium/r0",
+  "routine/mechanical-transform/claude-fable-5-2/xhigh/r0",
+  "routine/context-growth-audit/claude-opus-5-5/high/r0",
+  "routine/implementation-money/claude-opus-5-5/xhigh/r0",
+  "routine/implementation-csv/claude-opus-5-5/low/r0",
+  "routine/environment-missing/claude-fable-5-2/xhigh/r0",
+  "routine/implementation-csv/claude-opus-5-5/high/r0",
+  "routine/implementation-csv/claude-fable-5-2/xhigh/r0",
+  "routine/environment-missing/claude-fable-5-2/medium/r0",
+  "routine/mechanical-transform/claude-fable-5-2/high/r0",
+  "routine/implementation-money/claude-opus-5-5/low/r0",
+  "routine/multi-turn-ladder/claude-opus-5-5/low/r0",
+  "routine/context-growth-audit/claude-opus-5-5/xhigh/r0",
+  "routine/mechanical-rename/claude-fable-5-2/xhigh/r0",
+  "routine/diagnosis-interacting/claude-fable-5-2/low/r0",
+  "routine/context-growth-audit/claude-fable-5-2/medium/r0",
+  "routine/mechanical-rename/claude-opus-5-5/medium/r0",
+  "routine/mechanical-rename/claude-opus-5-5/xhigh/r0",
+  "routine/mechanical-rename/claude-fable-5-2/low/r0",
+  "routine/diagnosis-interacting/claude-opus-5-5/medium/r0",
+  "routine/mechanical-rename/claude-opus-5-5/low/r0",
+  "routine/mechanical-transform/claude-opus-5-5/high/r0",
+  "routine/context-growth-audit/claude-fable-5-2/low/r0",
+  "routine/implementation-money/claude-opus-5-5/medium/r0",
+  "routine/diagnosis-interacting/claude-fable-5-2/high/r0",
+  "routine/mechanical-rename/claude-opus-5-5/high/r0",
+  "routine/diagnosis-interacting/claude-opus-5-5/high/r0",
+  "routine/mechanical-rename/claude-fable-5-2/medium/r0",
+  "routine/mechanical-transform/claude-opus-5-5/medium/r0",
+  "routine/implementation-csv/claude-opus-5-5/xhigh/r0",
+  "routine/environment-missing/claude-opus-5-5/low/r0",
+  "routine/mechanical-rename/claude-fable-5-2/high/r0",
+  "routine/multi-turn-ladder/claude-opus-5-5/xhigh/r0",
+  "routine/diagnosis-interacting/claude-fable-5-2/xhigh/r0",
+  "routine/context-growth-audit/claude-opus-5-5/low/r0",
+  "routine/implementation-money/claude-fable-5-2/high/r0",
+  "routine/environment-missing/claude-fable-5-2/high/r0",
+  "routine/mechanical-transform/claude-opus-5-5/xhigh/r0",
+  "routine/mechanical-transform/claude-fable-5-2/low/r0",
+  "routine/diagnosis-interacting/claude-fable-5-2/medium/r0",
+  "routine/environment-missing/claude-fable-5-2/low/r0",
+  "routine/diagnosis-interacting/claude-opus-5-5/low/r0",
+  "routine/implementation-money/claude-fable-5-2/low/r0",
+  "routine/implementation-money/claude-fable-5-2/medium/r0",
+  "routine/multi-turn-ladder/claude-opus-5-5/medium/r0",
+  "routine/environment-missing/claude-opus-5-5/xhigh/r0",
+  "routine/multi-turn-ladder/claude-fable-5-2/high/r0",
+  "routine/diagnosis-interacting/claude-opus-5-5/xhigh/r0",
+  "routine/multi-turn-ladder/claude-fable-5-2/xhigh/r0",
+  "routine/environment-missing/claude-opus-5-5/medium/r0"
+ ],
+ "quota_stop": "5-hour window at 81% > 70.0%",
+ "stop_thresholds": {
+  "session": 70.0,
+  "weekly": 14.0,
+  "fable": 20.0
+ },
+ "isolation_flags": [
+  "-p",
+  "--model",
+  "<model>",
+  "--effort",
+  "<effort>",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--safe-mode",
+  "--setting-sources",
+  "",
+  "--strict-mcp-config",
+  "--mcp-config",
+  "{\"mcpServers\":{}}",
+  "--disable-slash-commands",
+  "--tools",
+  "Bash,Read,Edit,Write,Glob,Grep",
+  "--permission-mode",
+  "bypassPermissions",
+  "--session-id",
+  "<uuid>"
+ ],
+ "cache": "evals/.cache/claude-native-2026-12-09",
+ "runner_sha256": "58bf9a8b60ae9c9308671126f01063b4e70052c081f468f0d8bddff3d0c41abc"
+}

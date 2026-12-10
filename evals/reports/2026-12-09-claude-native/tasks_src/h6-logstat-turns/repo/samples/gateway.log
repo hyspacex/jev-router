@@ -1,0 +1,7 @@
+2026-11-02T10:15:03+01:00 GET /api/users/42?expand=1 200 123ms
+2026-11-02T09:15:04Z GET /api/users/42 200 80ms
+2026-11-02T10:15:05+01:00 POST /api/orders 201 310ms
+2026-11-02T04:15:06-05:00 POST /api/orders 503 1200ms
+2026-11-02T10:15:07+01:00 GET /health 200 2ms
+not a log line
+2026-11-02T10:15:08+01:00 GET /api/users/7 404 15ms

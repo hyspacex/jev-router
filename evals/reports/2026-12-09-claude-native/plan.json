@@ -1,0 +1,74 @@
+{
+  "title": "Claude Opus 5.5 and Fable 5.2 in Claude Code: native-lane benchmark",
+  "written": "2026-12-09, before the first measured session. Two probe sessions and six Haiku smoke sessions ran while the runner was built; none used a measured arm on a task.",
+  "question": "Which Claude Code model and effort pairs belong in the native lanes (native_fast, native_workhorse, native_hard, native_frontier), and what does each effort step buy on each model?",
+  "harness": "Claude Code 2.1.340, `claude -p`, Claude Max sign-in, isolated as recorded in probes.json and the run.py docstring. Tools: Bash, Read, Edit, Write, Glob, Grep. No subagents, web, MCP, plugins, skills, CLAUDE.md or memory.",
+  "arms": [
+    "claude-opus-5-5:low", "claude-opus-5-5:medium", "claude-opus-5-5:high", "claude-opus-5-5:xhigh",
+    "claude-fable-5-2:low", "claude-fable-5-2:medium", "claude-fable-5-2:high", "claude-fable-5-2:xhigh"
+  ],
+  "arms_left_out": "`max` on both models. No lane uses it, Anthropic keeps it for ceiling measurement, and public runs report time-outs at max.",
+  "reference_arms": {
+    "claude-opus-5-5:high": "the preferred pair of native_frontier today (provisional, unmeasured)",
+    "claude-opus-5-5:medium": "the Claude alternative in native_hard today (provisional, unmeasured)"
+  },
+  "bands": {
+    "routine": {
+      "tasks": "the eight pilot tasks in evals/session_tasks",
+      "repeats": 1,
+      "wall_seconds_per_turn": 600,
+      "sessions": 64,
+      "purpose": "Completion, time and list-price cost of each pair on bounded work. Expected to sit at the ceiling; it prices over-routing."
+    },
+    "hard": {
+      "tasks": "six tasks h1 to h6 in tasks/, written for this run by an Opus 5.5 agent with reference solutions and trap patches (validate_tasks.py)",
+      "repeats": "1, then a second repeat only if the quota gate below allows",
+      "wall_seconds_per_turn": 1500,
+      "sessions": "48, or 96 with the second repeat",
+      "purpose": "Separate pairs on work with interacting defects, scattered specifications and documented edge cases."
+    }
+  },
+  "order": "Seeded shuffle (seed 11) within a band so arms are interleaved; concurrency 3.",
+  "measures": [
+    "pass or fail by the task's hidden check on a copy of the finished workspace",
+    "wall seconds per session",
+    "list-price cost (total_cost_usd from Claude Code; not what the subscription meters)",
+    "output tokens, turns, capped and error counts",
+    "subscription windows from codexbar before and after each band (5-hour, weekly, Fable-only weekly)"
+  ],
+  "budget": {
+    "max_sessions": 160,
+    "max_retries_of_error_cells": 16,
+    "stop_thresholds_percent": {"five_hour": 70, "weekly": 14, "fable_only_weekly": 20},
+    "second_hard_repeat_gate": "Run it only if, after the first repeat, the 5-hour window is at or below 50% and the weekly window at or below 9%.",
+    "if_stopped": "Report what finished. The second hard repeat is dropped first, then routine cells."
+  },
+  "failure_rules": {
+    "error": "A session that ends on an API or rate-limit error is not a task failure. It is retried once by rerunning; a second error leaves the cell out and is counted.",
+    "capped": "A session killed at the wall cap counts as a failure of that pair and is reported separately.",
+    "refusal_or_fallback": "A session whose modelUsage shows another model doing the work is reported and left out of that arm's rate.",
+    "outside_refs": "A session whose tool calls read this repository (where the task files live) is void and reported.",
+    "no_regrading": "Hidden checks are not changed during the run. If a task proves unfair when the replies are read, results are reported with and without it."
+  },
+  "decision_rules": {
+    "unit": "session pass or fail; per-task rate is the mean over repeats; intervals are 95% task-bootstrap (10,000 draws, seed 11) and Wilson for rates",
+    "not_worse": "On the hard band the candidate passes at least the reference's sessions minus one, and there is no task the reference always passes and the candidate never does.",
+    "better": "The candidate passes at least two more hard sessions than the reference and the paired interval's lower bound is above zero. With one repeat this cannot be met by interval; report as 'ahead, not shown'.",
+    "replace_claude_pair_in_lane": "The candidate is not worse than the lane's current Claude pair, takes no more than 1.25x its median time (median of per-task ratios) and costs no more at list price; or it is better.",
+    "effort_step": "An effort level earns a lane place over the level below on the same model only if it is better. Otherwise the lower level is preferred.",
+    "lower_lanes": "A pair may be proposed as the Claude alternative in native_workhorse or native_fast only if it passes every routine session. Cross-harness equivalence with the Codex and Antigravity pairs is not measured here; any such entry keeps the provisional status the Native Pilot gave the existing pairs and rests on the public evidence in the report.",
+    "ceiling_clause": "If every arm passes all but at most one hard session per repeat, the hard band does not separate pairs on quality. Decisions then rest on time, cost and public evidence, and the report says so.",
+    "cross_model": "Fable replaces Opus in a lane only under the replacement rule with cost read as subscription cost: list price is the stated proxy, and the separate Fable-only weekly window is a further constraint the proposal must respect."
+  },
+  "not_measured": [
+    "Codex gpt-6.2-sol and Antigravity pairs: no session was run on another harness, by scope",
+    "max effort, fast mode, long context, images, per-turn effort changes, prompt-cache behaviour across turns",
+    "Gemini models: the owner asked for these to be placed from public evidence only"
+  ],
+  "known_limits_before_the_run": [
+    "Fourteen tasks, one or two repeats: clear differences only.",
+    "The hard tasks were written by Opus 5.5, one of the two models measured. Sessions never see hidden tests or solutions, but the traps are ones Opus thought of.",
+    "Latency runs through a shared subscription at concurrency 3 while the owner's own session is active.",
+    "The --effort flag is taken on trust; the result records carry no effort field. Output tokens by arm are the check."
+  ]
+}

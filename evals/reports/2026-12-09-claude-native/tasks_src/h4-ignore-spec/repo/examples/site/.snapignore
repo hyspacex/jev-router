@@ -1,0 +1,8 @@
+# generated output
+_build/
+*.pyc
+__pycache__/
+
+# local notes, but keep the shared ones
+notes/*
+!notes/shared.md

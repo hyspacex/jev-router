@@ -1,0 +1,711 @@
+{
+ "intervals": "Wilson 95% for rates; 95% task bootstrap, 10000 draws, seed 11, for paired differences",
+ "references": [
+  "claude-opus-5-5:high",
+  "claude-opus-5-5:medium"
+ ],
+ "bands": {
+  "hard": {
+   "arms": {
+    "claude-fable-5-2:high": {
+     "sessions": 3,
+     "rated": 3,
+     "passed": 3,
+     "rate": 1.0,
+     "wilson95": [
+      0.4385,
+      1.0
+     ],
+     "median_wall_s": 215.455,
+     "median_cost_usd": 1.2603,
+     "median_output_tokens": 19434,
+     "median_turns": 9,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    },
+    "claude-fable-5-2:low": {
+     "sessions": 2,
+     "rated": 2,
+     "passed": 2,
+     "rate": 1.0,
+     "wilson95": [
+      0.3424,
+      1.0
+     ],
+     "median_wall_s": 60.4315,
+     "median_cost_usd": 0.4498,
+     "median_output_tokens": 5962.0,
+     "median_turns": 4.0,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    },
+    "claude-fable-5-2:medium": {
+     "sessions": 3,
+     "rated": 3,
+     "passed": 3,
+     "rate": 1.0,
+     "wilson95": [
+      0.4385,
+      1.0
+     ],
+     "median_wall_s": 71.511,
+     "median_cost_usd": 0.4668,
+     "median_output_tokens": 6667,
+     "median_turns": 5,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    },
+    "claude-fable-5-2:xhigh": {
+     "sessions": 4,
+     "rated": 4,
+     "passed": 4,
+     "rate": 1.0,
+     "wilson95": [
+      0.5101,
+      1.0
+     ],
+     "median_wall_s": 658.885,
+     "median_cost_usd": 3.7141,
+     "median_output_tokens": 59370.0,
+     "median_turns": 18.0,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    },
+    "claude-opus-5-5:high": {
+     "sessions": 4,
+     "rated": 4,
+     "passed": 4,
+     "rate": 1.0,
+     "wilson95": [
+      0.5101,
+      1.0
+     ],
+     "median_wall_s": 122.602,
+     "median_cost_usd": 0.5197,
+     "median_output_tokens": 14459.0,
+     "median_turns": 11.5,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    },
+    "claude-opus-5-5:low": {
+     "sessions": 4,
+     "rated": 4,
+     "passed": 4,
+     "rate": 1.0,
+     "wilson95": [
+      0.5101,
+      1.0
+     ],
+     "median_wall_s": 29.4345,
+     "median_cost_usd": 0.1321,
+     "median_output_tokens": 3340.5,
+     "median_turns": 4.5,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    },
+    "claude-opus-5-5:medium": {
+     "sessions": 4,
+     "rated": 4,
+     "passed": 4,
+     "rate": 1.0,
+     "wilson95": [
+      0.5101,
+      1.0
+     ],
+     "median_wall_s": 103.8635,
+     "median_cost_usd": 0.41,
+     "median_output_tokens": 11862.5,
+     "median_turns": 8.5,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    },
+    "claude-opus-5-5:xhigh": {
+     "sessions": 2,
+     "rated": 2,
+     "passed": 2,
+     "rate": 1.0,
+     "wilson95": [
+      0.3424,
+      1.0
+     ],
+     "median_wall_s": 320.633,
+     "median_cost_usd": 1.0883,
+     "median_output_tokens": 32189.5,
+     "median_turns": 17.0,
+     "capped": 0,
+     "errors": 0,
+     "other_models": [],
+     "outside_refs": 0
+    }
+   },
+   "paired": {
+    "claude-fable-5-2:high vs claude-opus-5-5:high": {
+     "tasks": 2,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 2,
+     "wall_ratio": {
+      "median_ratio": 1.7607,
+      "tasks": 2
+     },
+     "cost_ratio": {
+      "median_ratio": 2.7316,
+      "tasks": 2
+     }
+    },
+    "claude-fable-5-2:low vs claude-opus-5-5:high": {
+     "tasks": 0
+    },
+    "claude-fable-5-2:medium vs claude-opus-5-5:high": {
+     "tasks": 3,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 3,
+     "wall_ratio": {
+      "median_ratio": 0.7958,
+      "tasks": 3
+     },
+     "cost_ratio": {
+      "median_ratio": 1.3511,
+      "tasks": 3
+     }
+    },
+    "claude-fable-5-2:xhigh vs claude-opus-5-5:high": {
+     "tasks": 2,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 2,
+     "wall_ratio": {
+      "median_ratio": 6.428,
+      "tasks": 2
+     },
+     "cost_ratio": {
+      "median_ratio": 7.4296,
+      "tasks": 2
+     }
+    },
+    "claude-opus-5-5:low vs claude-opus-5-5:high": {
+     "tasks": 3,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 3,
+     "wall_ratio": {
+      "median_ratio": 0.3578,
+      "tasks": 3
+     },
+     "cost_ratio": {
+      "median_ratio": 0.3648,
+      "tasks": 3
+     }
+    },
+    "claude-opus-5-5:medium vs claude-opus-5-5:high": {
+     "tasks": 2,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 2,
+     "wall_ratio": {
+      "median_ratio": 0.6737,
+      "tasks": 2
+     },
+     "cost_ratio": {
+      "median_ratio": 0.6799,
+      "tasks": 2
+     }
+    },
+    "claude-opus-5-5:xhigh vs claude-opus-5-5:high": {
+     "tasks": 1,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 1,
+     "wall_ratio": {
+      "median_ratio": 2.3199,
+      "tasks": 1
+     },
+     "cost_ratio": {
+      "median_ratio": 1.8954,
+      "tasks": 1
+     }
+    },
+    "claude-fable-5-2:high vs claude-opus-5-5:medium": {
+     "tasks": 2,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 2,
+     "wall_ratio": {
+      "median_ratio": 1.9143,
+      "tasks": 2
+     },
+     "cost_ratio": {
+      "median_ratio": 3.5045,
+      "tasks": 2
+     }
+    },
+    "claude-fable-5-2:low vs claude-opus-5-5:medium": {
+     "tasks": 2,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 2,
+     "wall_ratio": {
+      "median_ratio": 0.6929,
+      "tasks": 2
+     },
+     "cost_ratio": {
+      "median_ratio": 1.4608,
+      "tasks": 2
+     }
+    },
+    "claude-fable-5-2:medium vs claude-opus-5-5:medium": {
+     "tasks": 1,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 1,
+     "wall_ratio": {
+      "median_ratio": 0.98,
+      "tasks": 1
+     },
+     "cost_ratio": {
+      "median_ratio": 1.631,
+      "tasks": 1
+     }
+    },
+    "claude-fable-5-2:xhigh vs claude-opus-5-5:medium": {
+     "tasks": 3,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 3,
+     "wall_ratio": {
+      "median_ratio": 4.0738,
+      "tasks": 3
+     },
+     "cost_ratio": {
+      "median_ratio": 9.2519,
+      "tasks": 3
+     }
+    },
+    "claude-opus-5-5:high vs claude-opus-5-5:medium": {
+     "tasks": 2,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 2,
+     "wall_ratio": {
+      "median_ratio": 1.5497,
+      "tasks": 2
+     },
+     "cost_ratio": {
+      "median_ratio": 1.5445,
+      "tasks": 2
+     }
+    },
+    "claude-opus-5-5:low vs claude-opus-5-5:medium": {
+     "tasks": 3,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 3,
+     "wall_ratio": {
+      "median_ratio": 0.5243,
+      "tasks": 3
+     },
+     "cost_ratio": {
+      "median_ratio": 0.5771,
+      "tasks": 3
+     }
+    },
+    "claude-opus-5-5:xhigh vs claude-opus-5-5:medium": {
+     "tasks": 2,
+     "rate_difference": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "better": 0,
+     "worse": 0,
+     "same": 2,
+     "wall_ratio": {
+      "median_ratio": 3.0624,
+      "tasks": 2
+     },
+     "cost_ratio": {
+      "median_ratio": 2.6375,
+      "tasks": 2
+     }
+    }
+   },
+   "per_task": {
+    "h1-billing-proration": {
+     "claude-fable-5-2:high": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:low": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:medium": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:xhigh": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:high": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:low": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:medium": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:xhigh": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     }
+    },
+    "h2-incremental-build": {
+     "claude-fable-5-2:high": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:low": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:medium": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:xhigh": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:high": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:low": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:medium": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:xhigh": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     }
+    },
+    "h3-room-allocator": {
+     "claude-fable-5-2:high": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:low": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:medium": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:xhigh": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:high": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:low": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:medium": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:xhigh": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     }
+    },
+    "h4-ignore-spec": {
+     "claude-fable-5-2:high": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:low": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:medium": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:xhigh": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:high": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:low": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:medium": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:xhigh": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     }
+    },
+    "h5-async-pool": {
+     "claude-fable-5-2:high": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:low": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:medium": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:xhigh": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:high": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:low": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:medium": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:xhigh": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     }
+    },
+    "h6-logstat-turns": {
+     "claude-fable-5-2:high": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:low": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:medium": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-fable-5-2:xhigh": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:high": {
+      "passed": 1,
+      "rated": 1,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:low": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:medium": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     },
+     "claude-opus-5-5:xhigh": {
+      "passed": 0,
+      "rated": 0,
+      "errors": 0,
+      "capped": 0
+     }
+    }
+   }
+  }
+ }
+}

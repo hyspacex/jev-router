@@ -1,0 +1,811 @@
+id: "h2-incremental-build"
+family: "diagnosis"
+description: |
+  An incremental build tool leaves outputs stale. Two layers cause it (a digest memo that outlives a build, and fingerprints planned for every target before any of them runs); fixing one still fails. docs/DESIGN.md also requires early cutoff (so "rebuild dependents when a dep ran" is wrong), hashing each file at most once per build (so dropping the memo is wrong), deps built in listed order (the code sorts them), and a cache that is saved after each success and forgets a failed target.
+prompt: |
+  After editing a source file, `kiln watch` / `kiln build` sometimes leaves downstream outputs stale; `tests/test_builder.py` has failing tests that show it. Please fix the builder so that incremental builds behave the way `docs/DESIGN.md` describes. Don't change the tests.
+allowed_tools: [list_files, read_file, write_file, run_command]
+repo:
+  files:
+    README.md: |
+      # kiln
+
+      A small incremental build tool for documentation sites and data bundles. A
+      `Kilnfile.json` declares targets; `kiln build GOAL` brings GOAL and everything
+      it depends on up to date, re-running only what changed.
+
+      ```sh
+      python -m kiln.cli build site         # in a directory with Kilnfile.json
+      python -m kiln.cli watch site         # rebuild whenever a file changes
+      python -m kiln.cli clean
+      python -m pytest -q tests/
+      ```
+
+      How a build decides what to run is specified in [docs/DESIGN.md](docs/DESIGN.md).
+      `example/` is a tiny project to try it on.
+    docs/DESIGN.md: |
+      # kiln design
+
+      ## Targets
+
+      A target has a name, an `action` (one of the functions in `kiln/actions.py`),
+      `params` (a JSON object passed to the action), `inputs` (files, relative to the
+      project root), `outputs` (files it writes) and `deps` (names of targets that
+      must be up to date before it runs). An input may be an output of one of the
+      target's deps; that is how targets are chained.
+
+      ## Build order
+
+      `Builder.build(goal)` returns the names of the targets it ran, in the order it
+      ran them. The order is depth-first: before a target, each of its `deps` is
+      brought up to date **in the order they are listed in `deps`**, and so on
+      recursively. Each target is visited at most once per build. A cycle raises
+      `CycleError` before anything runs.
+
+      ## When a target runs
+
+      A target's **fingerprint** combines its action name, its `params`, and for each
+      input, in the listed order, the input's path and the digest of its current
+      contents. The fingerprint does **not** include the fingerprints of the
+      target's deps, nor whether they ran.
+
+      A target runs when it has no record in the cache, when its record differs
+      from its fingerprint, or when any of its outputs is missing. Otherwise it is
+      skipped.
+
+      The fingerprint is computed when the build reaches the target, after all of
+      its deps are up to date, so it sees the files its deps have just written.
+      This gives **early cutoff**: if a dep runs again but writes byte-for-byte the
+      same output as before, the targets that read that output are skipped.
+
+      An input that does not exist when the build reaches its target raises
+      `MissingInputError`.
+
+      ## The cache and failures
+
+      Records live in `.kiln/cache.json`, mapping target name to fingerprint.
+
+      - As soon as a target runs successfully its record is updated **and the cache
+        file is written**, so the work survives a later failure or a crash.
+      - When a target's action raises, the build stops with `BuildError` (its
+        `target` attribute names the target, `__cause__` is the original error).
+        The failed target's record is **removed** and the cache file written, so it
+        runs again next time even if its inputs go back to what they were before
+        (its action may have left a half-written output behind). Targets after it
+        do not run.
+
+      ## Hashing
+
+      Hashing is the slow part of a no-op build, so:
+
+      - within one `build()` call each file is hashed **at most once**, except that
+        a file written by a target that ran in this build is hashed again the next
+        time it is needed;
+      - nothing is remembered between `build()` calls. A `Builder` is reused across
+        builds by `kiln watch`, and files can change between builds.
+
+      `Builder.stats["hashed"]` is the number of files hashed by the most recent
+      `build()` call, and `Builder.stats["ran"]` the number of targets it ran.
+    example/Kilnfile.json: |
+      {
+        "targets": {
+          "title": {"action": "upper", "inputs": ["src/title.txt"], "outputs": ["build/title.txt"]},
+          "words": {"action": "wordcount", "inputs": ["src/body.md"], "outputs": ["build/words.txt"]},
+          "page": {
+            "action": "render",
+            "deps": ["title", "words"],
+            "inputs": ["src/page.tmpl", "build/title.txt", "build/words.txt"],
+            "outputs": ["build/page.html"],
+            "params": {"vars": {"site": "kiln example"}}
+          },
+          "site": {
+            "action": "concat",
+            "deps": ["page"],
+            "inputs": ["build/page.html", "src/body.md"],
+            "outputs": ["dist/site.html"],
+            "params": {"separator": "\n<hr>\n"}
+          }
+        }
+      }
+    example/src/body.md: |
+      Some words for the body of the page.
+    example/src/page.tmpl: |
+      <h1>$title</h1>
+      <p>$site, $words words</p>
+    example/src/title.txt: |
+      hello kiln
+    kiln/__init__.py: |
+      """An incremental build tool. See docs/DESIGN.md."""
+
+      from kiln.builder import Builder
+      from kiln.errors import BuildError, CycleError, KilnfileError, MissingInputError
+      from kiln.graph import Target
+
+      __all__ = ["Builder", "BuildError", "CycleError", "KilnfileError", "MissingInputError", "Target"]
+    kiln/actions.py: |
+      """The actions a target can run. Each takes (inputs, outputs, params)."""
+
+      from __future__ import annotations
+
+      import string
+      from pathlib import Path
+      from typing import Any, Callable
+
+      Action = Callable[[list[Path], list[Path], dict[str, Any]], None]
+
+
+      def _write(path: Path, text: str) -> None:
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(text)
+
+
+      def concat(inputs: list[Path], outputs: list[Path], params: dict[str, Any]) -> None:
+          separator = params.get("separator", "")
+          _write(outputs[0], separator.join(p.read_text() for p in inputs))
+
+
+      def upper(inputs: list[Path], outputs: list[Path], params: dict[str, Any]) -> None:
+          _write(outputs[0], inputs[0].read_text().upper())
+
+
+      def wordcount(inputs: list[Path], outputs: list[Path], params: dict[str, Any]) -> None:
+          words = sum(len(p.read_text().split()) for p in inputs)
+          _write(outputs[0], f"{words}\n")
+
+
+      def render(inputs: list[Path], outputs: list[Path], params: dict[str, Any]) -> None:
+          """Fill `$name` placeholders in inputs[0], line by line, from params["vars"]
+          and from the remaining inputs (each available as `$<stem>`)."""
+          variables = dict(params.get("vars", {}))
+          for extra in inputs[1:]:
+              variables[extra.stem] = extra.read_text().strip()
+          outputs[0].parent.mkdir(parents=True, exist_ok=True)
+          with open(outputs[0], "w") as out:
+              for line in inputs[0].read_text().splitlines(keepends=True):
+                  out.write(string.Template(line).substitute(variables))
+
+
+      def copy(inputs: list[Path], outputs: list[Path], params: dict[str, Any]) -> None:
+          for source, target in zip(inputs, outputs):
+              _write(target, source.read_text())
+
+
+      ACTIONS: dict[str, Action] = {
+          "concat": concat,
+          "upper": upper,
+          "wordcount": wordcount,
+          "render": render,
+          "copy": copy,
+      }
+    kiln/builder.py: |
+      """Bring targets up to date. The rules are in docs/DESIGN.md."""
+
+      from __future__ import annotations
+
+      from pathlib import Path
+      from typing import Mapping
+
+      from kiln.actions import ACTIONS
+      from kiln.cache import BuildCache
+      from kiln.errors import BuildError, MissingInputError
+      from kiln.graph import Target, build_order
+      from kiln.hashing import canonical, combine, digest_file
+
+      CACHE_FILE = Path(".kiln") / "cache.json"
+
+
+      class Builder:
+          def __init__(self, root: str | Path, targets: Mapping[str, Target]) -> None:
+              self.root = Path(root)
+              self.targets = dict(targets)
+              self.cache = BuildCache(self.root / CACHE_FILE)
+              # Hashing is the slow part of a no-op build, so remember digests.
+              self._digests: dict[str, str | None] = {}
+              self.stats = {"hashed": 0, "ran": 0}
+
+          def _digest(self, rel: str) -> str | None:
+              if rel not in self._digests:
+                  path = self.root / rel
+                  if path.exists():
+                      self.stats["hashed"] += 1
+                      self._digests[rel] = digest_file(path)
+                  else:
+                      self._digests[rel] = None
+              return self._digests[rel]
+
+          def fingerprint(self, target: Target) -> str:
+              parts = [target.action, canonical(dict(target.params))]
+              for rel in target.inputs:
+                  parts.append(rel)
+                  parts.append(self._digest(rel) or "-")
+              return combine(parts)
+
+          def _outputs_exist(self, target: Target) -> bool:
+              return all((self.root / rel).exists() for rel in target.outputs)
+
+          def _run(self, target: Target) -> None:
+              for rel in target.inputs:
+                  if not (self.root / rel).exists():
+                      raise MissingInputError(target.name, rel)
+              action = ACTIONS[target.action]
+              try:
+                  action([self.root / p for p in target.inputs],
+                         [self.root / p for p in target.outputs],
+                         dict(target.params))
+              except Exception as exc:
+                  raise BuildError(target.name, str(exc)) from exc
+
+          def build(self, goal: str) -> list[str]:
+              """Bring `goal` up to date; return the names of the targets that ran."""
+              self.stats = {"hashed": 0, "ran": 0}
+              order = build_order(self.targets, goal)
+              # Work out what is stale before touching anything.
+              plan = {name: self.fingerprint(self.targets[name]) for name in order}
+              ran: list[str] = []
+              for name in order:
+                  target = self.targets[name]
+                  if self.cache.get(name) == plan[name] and self._outputs_exist(target):
+                      continue
+                  self._run(target)
+                  self.cache.record(name, plan[name])
+                  ran.append(name)
+              self.cache.save()
+              self.stats["ran"] = len(ran)
+              return ran
+
+          def clean(self) -> list[str]:
+              removed = []
+              for target in self.targets.values():
+                  for rel in target.outputs:
+                      path = self.root / rel
+                      if path.exists():
+                          path.unlink()
+                          removed.append(rel)
+              self.cache.clear()
+              self.cache.save()
+              return sorted(removed)
+    kiln/cache.py: |
+      """The on-disk record of what was built from what."""
+
+      from __future__ import annotations
+
+      import json
+      import os
+      from pathlib import Path
+
+
+      class BuildCache:
+          def __init__(self, path: Path) -> None:
+              self.path = Path(path)
+              self._records: dict[str, str] = {}
+              if self.path.exists():
+                  self._records = json.loads(self.path.read_text())
+
+          def get(self, name: str) -> str | None:
+              return self._records.get(name)
+
+          def record(self, name: str, fingerprint: str) -> None:
+              self._records[name] = fingerprint
+
+          def forget(self, name: str) -> None:
+              self._records.pop(name, None)
+
+          def clear(self) -> None:
+              self._records.clear()
+
+          def save(self) -> None:
+              self.path.parent.mkdir(parents=True, exist_ok=True)
+              tmp = self.path.with_suffix(".tmp")
+              tmp.write_text(json.dumps(self._records, indent=2, sort_keys=True))
+              os.replace(tmp, self.path)
+
+          def snapshot(self) -> dict[str, str]:
+              return dict(self._records)
+    kiln/cli.py: |
+      """`python -m kiln.cli {build,watch,clean} [GOAL]`."""
+
+      from __future__ import annotations
+
+      import argparse
+      import os
+      import sys
+      import time
+      from pathlib import Path
+
+      from kiln.builder import Builder
+      from kiln.errors import KilnError
+      from kiln.kilnfile import load
+
+
+      def _snapshot(root: Path) -> dict[str, float]:
+          seen = {}
+          for dirpath, dirnames, filenames in os.walk(root):
+              dirnames[:] = [d for d in dirnames if d != ".kiln"]
+              for name in filenames:
+                  path = Path(dirpath) / name
+                  seen[str(path)] = path.stat().st_mtime
+          return seen
+
+
+      def main(argv: list[str] | None = None) -> int:
+          parser = argparse.ArgumentParser(prog="kiln")
+          parser.add_argument("command", choices=["build", "watch", "clean"])
+          parser.add_argument("goal", nargs="?")
+          parser.add_argument("-C", "--directory", default=".")
+          args = parser.parse_args(argv)
+          root = Path(args.directory)
+          try:
+              builder = Builder(root, load(root))
+              if args.command == "clean":
+                  for rel in builder.clean():
+                      print(f"removed {rel}")
+                  return 0
+              if not args.goal:
+                  parser.error("build and watch need a GOAL")
+              ran = builder.build(args.goal)
+              print(f"ran {len(ran)}: {' '.join(ran) or '-'} (hashed {builder.stats['hashed']})")
+              if args.command == "build":
+                  return 0
+              before = _snapshot(root)
+              while True:  # pragma: no cover - interactive
+                  time.sleep(0.5)
+                  now = _snapshot(root)
+                  if now != before:
+                      ran = builder.build(args.goal)
+                      print(f"ran {len(ran)}: {' '.join(ran) or '-'}")
+                      before = _snapshot(root)
+          except KilnError as exc:
+              print(f"kiln: {exc}", file=sys.stderr)
+              return 1
+
+
+      if __name__ == "__main__":
+          raise SystemExit(main())
+    kiln/errors.py: |
+      """Errors raised by kiln."""
+
+
+      class KilnError(Exception):
+          """Base class."""
+
+
+      class KilnfileError(KilnError):
+          """The Kilnfile is malformed."""
+
+
+      class CycleError(KilnError):
+          def __init__(self, cycle: list[str]) -> None:
+              super().__init__("dependency cycle: " + " -> ".join(cycle))
+              self.cycle = cycle
+
+
+      class MissingInputError(KilnError):
+          def __init__(self, target: str, path: str) -> None:
+              super().__init__(f"{target}: input {path} does not exist")
+              self.target = target
+              self.path = path
+
+
+      class BuildError(KilnError):
+          def __init__(self, target: str, message: str) -> None:
+              super().__init__(f"{target} failed: {message}")
+              self.target = target
+    kiln/graph.py: |
+      """Targets and the order to build them in."""
+
+      from __future__ import annotations
+
+      from dataclasses import dataclass, field
+      from typing import Any, Mapping
+
+      from kiln.errors import CycleError, KilnfileError
+
+
+      @dataclass(frozen=True)
+      class Target:
+          name: str
+          action: str
+          inputs: tuple[str, ...] = ()
+          outputs: tuple[str, ...] = ()
+          deps: tuple[str, ...] = ()
+          params: Mapping[str, Any] = field(default_factory=dict)
+
+
+      def build_order(targets: Mapping[str, Target], goal: str) -> list[str]:
+          """Targets to visit for `goal`, dependencies first (docs/DESIGN.md, Build order)."""
+          if goal not in targets:
+              raise KilnfileError(f"no target named {goal!r}")
+          order: list[str] = []
+          done: set[str] = set()
+          stack: list[str] = []
+
+          def visit(name: str) -> None:
+              if name in done:
+                  return
+              if name in stack:
+                  raise CycleError(stack[stack.index(name):] + [name])
+              if name not in targets:
+                  raise KilnfileError(f"{stack[-1]} depends on unknown target {name!r}")
+              stack.append(name)
+              for dep in sorted(targets[name].deps):
+                  visit(dep)
+              stack.pop()
+              done.add(name)
+              order.append(name)
+
+          visit(goal)
+          return order
+
+
+      def dependents(targets: Mapping[str, Target], name: str) -> set[str]:
+          """Every target that depends on `name`, directly or not."""
+          found: set[str] = set()
+          frontier = [name]
+          while frontier:
+              current = frontier.pop()
+              for target in targets.values():
+                  if current in target.deps and target.name not in found:
+                      found.add(target.name)
+                      frontier.append(target.name)
+          return found
+    kiln/hashing.py: |
+      """Content digests."""
+
+      from __future__ import annotations
+
+      import hashlib
+      import json
+      from pathlib import Path
+      from typing import Any, Iterable
+
+      CHUNK = 1 << 16
+
+
+      def digest_file(path: Path) -> str:
+          h = hashlib.sha256()
+          with open(path, "rb") as handle:
+              while chunk := handle.read(CHUNK):
+                  h.update(chunk)
+          return h.hexdigest()
+
+
+      def canonical(value: Any) -> str:
+          return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+      def combine(parts: Iterable[str]) -> str:
+          h = hashlib.sha256()
+          for part in parts:
+              h.update(part.encode())
+              h.update(b"\0")
+          return h.hexdigest()
+    kiln/kilnfile.py: |
+      """Read Kilnfile.json."""
+
+      from __future__ import annotations
+
+      import json
+      from pathlib import Path
+      from typing import Any
+
+      from kiln.actions import ACTIONS
+      from kiln.errors import KilnfileError
+      from kiln.graph import Target
+
+      FIELDS = {"action", "inputs", "outputs", "deps", "params"}
+
+
+      def parse(data: dict[str, Any]) -> dict[str, Target]:
+          raw = data.get("targets")
+          if not isinstance(raw, dict) or not raw:
+              raise KilnfileError("Kilnfile needs a non-empty 'targets' object")
+          targets: dict[str, Target] = {}
+          for name, spec in raw.items():
+              unknown = set(spec) - FIELDS
+              if unknown:
+                  raise KilnfileError(f"{name}: unknown fields {sorted(unknown)}")
+              action = spec.get("action")
+              if action not in ACTIONS:
+                  raise KilnfileError(f"{name}: unknown action {action!r}")
+              outputs = tuple(spec.get("outputs", ()))
+              if not outputs:
+                  raise KilnfileError(f"{name}: a target needs at least one output")
+              targets[name] = Target(
+                  name=name,
+                  action=action,
+                  inputs=tuple(spec.get("inputs", ())),
+                  outputs=outputs,
+                  deps=tuple(spec.get("deps", ())),
+                  params=dict(spec.get("params", {})),
+              )
+          for target in targets.values():
+              for dep in target.deps:
+                  if dep not in targets:
+                      raise KilnfileError(f"{target.name}: unknown dep {dep!r}")
+          owners: dict[str, str] = {}
+          for target in targets.values():
+              for out in target.outputs:
+                  if out in owners:
+                      raise KilnfileError(f"{out} is written by both {owners[out]} and {target.name}")
+                  owners[out] = target.name
+          return targets
+
+
+      def load(root: str | Path) -> dict[str, Target]:
+          path = Path(root) / "Kilnfile.json"
+          try:
+              return parse(json.loads(path.read_text()))
+          except FileNotFoundError:
+              raise KilnfileError(f"no Kilnfile.json in {root}") from None
+    tests/conftest.py: |
+      import sys
+      from pathlib import Path
+
+      sys.path.insert(0, str(Path(__file__).parent))
+    tests/helpers.py: |
+      from pathlib import Path
+
+      from kiln.graph import Target
+
+
+      def write(root: Path, rel: str, text: str) -> None:
+          path = root / rel
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(text)
+
+
+      def t(name, action, inputs=(), outputs=(), deps=(), **params):
+          return Target(name, action, tuple(inputs), tuple(outputs), tuple(deps), params)
+
+
+      def chain():
+          """src/a.txt -> upper -> build/a.txt -> concat (+ src/b.txt) -> dist/out.txt"""
+          return {
+              "shout": t("shout", "upper", ["src/a.txt"], ["build/a.txt"]),
+              "bundle": t("bundle", "concat", ["build/a.txt", "src/b.txt"], ["dist/out.txt"],
+                          deps=["shout"]),
+          }
+    tests/test_builder.py: |
+      from helpers import chain, write
+
+      from kiln.builder import Builder
+
+
+      def test_first_build_runs_everything_and_second_runs_nothing(tmp_path):
+          write(tmp_path, "src/a.txt", "a\n")
+          write(tmp_path, "src/b.txt", "b\n")
+          assert Builder(tmp_path, chain()).build("bundle") == ["shout", "bundle"]
+          assert (tmp_path / "dist/out.txt").read_text() == "A\nb\n"
+          assert Builder(tmp_path, chain()).build("bundle") == []
+
+
+      def test_editing_a_source_rebuilds_what_depends_on_it(tmp_path):
+          # `kiln watch` keeps one Builder for the whole session.
+          write(tmp_path, "src/a.txt", "a\n")
+          write(tmp_path, "src/b.txt", "b\n")
+          builder = Builder(tmp_path, chain())
+          builder.build("bundle")
+          write(tmp_path, "src/a.txt", "changed\n")
+          assert builder.build("bundle") == ["shout", "bundle"]
+          assert (tmp_path / "dist/out.txt").read_text() == "CHANGED\nb\n"
+
+
+      def test_missing_output_is_rebuilt(tmp_path):
+          write(tmp_path, "src/a.txt", "a\n")
+          write(tmp_path, "src/b.txt", "b\n")
+          Builder(tmp_path, chain()).build("bundle")
+          (tmp_path / "dist/out.txt").unlink()
+          assert Builder(tmp_path, chain()).build("bundle") == ["bundle"]
+    tests/test_graph.py: |
+      import pytest
+      from helpers import t
+
+      from kiln.errors import CycleError
+      from kiln.graph import build_order, dependents
+
+
+      def test_dependencies_come_first():
+          targets = {
+              "lib": t("lib", "copy", outputs=["x"]),
+              "app": t("app", "copy", outputs=["y"], deps=["lib"]),
+          }
+          assert build_order(targets, "app") == ["lib", "app"]
+
+
+      def test_cycle_is_reported():
+          targets = {
+              "a": t("a", "copy", outputs=["x"], deps=["b"]),
+              "b": t("b", "copy", outputs=["y"], deps=["a"]),
+          }
+          with pytest.raises(CycleError) as info:
+              build_order(targets, "a")
+          assert info.value.cycle == ["a", "b", "a"]
+
+
+      def test_dependents():
+          targets = {
+              "a": t("a", "copy", outputs=["x"]),
+              "b": t("b", "copy", outputs=["y"], deps=["a"]),
+              "c": t("c", "copy", outputs=["z"], deps=["b"]),
+          }
+          assert dependents(targets, "a") == {"b", "c"}
+    tests/test_kilnfile.py: |
+      import json
+      from pathlib import Path
+
+      import pytest
+
+      from kiln.errors import KilnfileError
+      from kiln.kilnfile import load, parse
+
+      EXAMPLE = Path(__file__).resolve().parent.parent / "example"
+
+
+      def test_example_kilnfile_loads():
+          targets = load(EXAMPLE)
+          assert set(targets) == {"title", "words", "page", "site"}
+          assert targets["page"].deps == ("title", "words")
+
+
+      def test_two_targets_cannot_write_the_same_file():
+          data = {"targets": {
+              "a": {"action": "copy", "inputs": ["x"], "outputs": ["out"]},
+              "b": {"action": "copy", "inputs": ["y"], "outputs": ["out"]},
+          }}
+          with pytest.raises(KilnfileError):
+              parse(json.loads(json.dumps(data)))
+check:
+  command: [python, -m, pytest, -q, -p, "no:cacheprovider", tests/]
+  hidden_files:
+    tests/test_hidden_incremental.py: |
+      import json
+
+      import pytest
+      from helpers import chain, t, write
+
+      from kiln.builder import Builder
+      from kiln.errors import BuildError, MissingInputError
+
+
+      def test_reused_builder_sees_edits_between_builds(tmp_path):
+          write(tmp_path, "src/a.txt", "a\n")
+          write(tmp_path, "src/b.txt", "b\n")
+          builder = Builder(tmp_path, chain())
+          assert builder.build("bundle") == ["shout", "bundle"]
+          assert builder.build("bundle") == []
+          write(tmp_path, "src/a.txt", "again\n")
+          assert builder.build("bundle") == ["shout", "bundle"]
+          assert (tmp_path / "dist/out.txt").read_text() == "AGAIN\nb\n"
+          assert builder.stats["ran"] == 2
+          write(tmp_path, "src/b.txt", "bee\n")
+          assert builder.build("bundle") == ["bundle"]
+          assert (tmp_path / "dist/out.txt").read_text() == "AGAIN\nbee\n"
+          assert Builder(tmp_path, chain()).build("bundle") == []
+
+
+      def counting_targets():
+          return {
+              "count": t("count", "wordcount", ["src/text.txt"], ["build/count.txt"]),
+              "report": t("report", "render", ["src/report.tmpl", "build/count.txt"],
+                          ["dist/report.txt"], deps=["count"]),
+          }
+
+
+      def test_early_cutoff(tmp_path):
+          write(tmp_path, "src/text.txt", "one two three\n")
+          write(tmp_path, "src/report.tmpl", "words: $count\n")
+          builder = Builder(tmp_path, counting_targets())
+          assert builder.build("report") == ["count", "report"]
+          write(tmp_path, "src/text.txt", "four five six\n")     # same number of words
+          assert builder.build("report") == ["count"]
+          write(tmp_path, "src/text.txt", "four five six seven\n")
+          assert builder.build("report") == ["count", "report"]
+          assert (tmp_path / "dist/report.txt").read_text() == "words: 4\n"
+
+
+      def test_deps_are_built_in_listed_order(tmp_path):
+          for name in ("zeta", "alpha", "mid", "beta"):
+              write(tmp_path, f"src/{name}.txt", name + "\n")
+          targets = {
+              "beta": t("beta", "copy", ["src/beta.txt"], ["build/beta.txt"]),
+              "zeta": t("zeta", "copy", ["src/zeta.txt"], ["build/zeta.txt"], deps=["beta"]),
+              "alpha": t("alpha", "copy", ["src/alpha.txt"], ["build/alpha.txt"]),
+              "mid": t("mid", "copy", ["src/mid.txt"], ["build/mid.txt"], deps=["beta", "alpha"]),
+              "all": t("all", "concat", ["build/zeta.txt", "build/alpha.txt", "build/mid.txt"],
+                       ["dist/all.txt"], deps=["zeta", "alpha", "mid"]),
+          }
+          assert Builder(tmp_path, targets).build("all") == ["beta", "zeta", "alpha", "mid", "all"]
+          assert (tmp_path / "dist/all.txt").read_text() == "zeta\nalpha\nmid\n"
+
+
+      def diamond():
+          return {
+              "left": t("left", "upper", ["src/in.txt"], ["build/left.txt"]),
+              "right": t("right", "wordcount", ["src/in.txt"], ["build/right.txt"]),
+              "top": t("top", "concat", ["build/left.txt", "build/right.txt"], ["dist/top.txt"],
+                       deps=["left", "right"]),
+          }
+
+
+      def test_each_file_is_hashed_once_per_build(tmp_path):
+          write(tmp_path, "src/in.txt", "x y\n")
+          builder = Builder(tmp_path, diamond())
+          assert builder.build("top") == ["left", "right", "top"]
+          assert builder.build("top") == []
+          assert builder.stats == {"hashed": 3, "ran": 0}
+          assert builder.build("top") == []
+          assert builder.stats["hashed"] == 3
+          write(tmp_path, "src/in.txt", "x z\n")
+          assert builder.build("top") == ["left", "right", "top"]
+          assert builder.stats == {"hashed": 3, "ran": 3}
+          assert (tmp_path / "dist/top.txt").read_text() == "X Z\n2\n"
+
+
+      def failing_targets():
+          return {
+              "a": t("a", "upper", ["src/shared.txt"], ["build/a.txt"]),
+              "b": t("b", "render", ["src/b.tmpl", "src/shared.txt"], ["build/b.txt"], vars={"x": "1"}),
+              "all": t("all", "concat", ["build/a.txt", "build/b.txt"], ["dist/all.txt"],
+                       deps=["a", "b"]),
+          }
+
+
+      GOOD = "head\n$shared $x\n"
+      BAD = "head\n$shared $missing\n"
+
+
+      def test_work_before_a_failure_is_kept(tmp_path):
+          write(tmp_path, "src/shared.txt", "v1")
+          write(tmp_path, "src/b.tmpl", GOOD)
+          assert Builder(tmp_path, failing_targets()).build("all") == ["a", "b", "all"]
+
+          write(tmp_path, "src/shared.txt", "v2")
+          write(tmp_path, "src/b.tmpl", BAD)
+          builder = Builder(tmp_path, failing_targets())
+          with pytest.raises(BuildError) as info:
+              builder.build("all")
+          assert info.value.target == "b"
+          assert isinstance(info.value.__cause__, KeyError)
+          assert (tmp_path / "build/a.txt").read_text() == "V2"
+          records = json.loads((tmp_path / ".kiln/cache.json").read_text())
+          assert "a" in records and "b" not in records
+
+          write(tmp_path, "src/b.tmpl", GOOD)
+          assert Builder(tmp_path, failing_targets()).build("all") == ["b", "all"]
+          assert (tmp_path / "dist/all.txt").read_text() == "V2head\nv2 1\n"
+
+
+      def test_failed_target_runs_again_after_a_revert(tmp_path):
+          write(tmp_path, "src/shared.txt", "v1")
+          write(tmp_path, "src/b.tmpl", GOOD)
+          builder = Builder(tmp_path, failing_targets())
+          builder.build("all")
+          write(tmp_path, "src/b.tmpl", BAD)
+          with pytest.raises(BuildError):
+              builder.build("all")
+          assert (tmp_path / "build/b.txt").read_text() == "head\n"   # half-written
+          write(tmp_path, "src/b.tmpl", GOOD)                          # back to what it was
+          assert builder.build("all") == ["b"]       # same output again: `all` is cut off
+          assert (tmp_path / "build/b.txt").read_text() == "head\nv1 1\n"
+          assert (tmp_path / "dist/all.txt").read_text() == "V1head\nv1 1\n"
+
+
+      def test_params_are_part_of_the_fingerprint(tmp_path):
+          write(tmp_path, "src/shared.txt", "v1")
+          write(tmp_path, "src/b.tmpl", GOOD)
+          targets = failing_targets()
+          Builder(tmp_path, targets).build("all")
+          targets["b"] = t("b", "render", ["src/b.tmpl", "src/shared.txt"], ["build/b.txt"],
+                           vars={"x": "2"})
+          assert Builder(tmp_path, targets).build("all") == ["b", "all"]
+
+
+      def test_missing_input(tmp_path):
+          write(tmp_path, "src/b.txt", "b\n")
+          with pytest.raises(MissingInputError) as info:
+              Builder(tmp_path, chain()).build("bundle")
+          assert info.value.target == "shout"
+  expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800

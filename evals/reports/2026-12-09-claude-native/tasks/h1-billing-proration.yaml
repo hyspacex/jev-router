@@ -1,0 +1,562 @@
+id: "h1-billing-proration"
+family: "diagnosis"
+description: |
+  A wrong upgrade invoice has two interacting causes in different modules (billing periods that drift after a clamped short month, and an inclusive day count with a comment defending it); fixing either alone still fails. Three more departures from the README rules (banker's rounding where finance wants halves away from zero, tax rounded on the subtotal under a comment calling that fairer, and "$-1.00" formatting) are not covered by the visible test.
+prompt: |
+  Finance says the upgrade invoice we generated for acme (anchored on Jan 31, Basic to Pro on March 10) is wrong; there's a failing test for it in `tests/test_invoice.py`, with the amount they confirmed by hand. Please find out why and fix it without changing the test. Finance's rules are in README.md, and I'd like the billing code to follow them everywhere, not just for this one invoice.
+allowed_tools: [list_files, read_file, write_file, run_command]
+repo:
+  files:
+    README.md: |
+      # billing
+
+      Monthly subscription invoicing for the hosting product. Finance owns the
+      rules below; the code must follow them exactly, because invoices are
+      reconciled against the payment processor to the cent.
+
+      ```sh
+      python -m billing.cli events.json     # print every invoice the events produce
+      python -m pytest -q tests/
+      ```
+
+      ## Money
+
+      - Every amount is an integer number of **cents**. Nothing is ever stored or
+        passed around as a float.
+      - Whenever a calculation produces a fraction of a cent, it is rounded to the
+        nearest cent, and an exact half cent is rounded **away from zero**:
+        12.5 → 13 and -12.5 → -13. Credits must mirror charges exactly.
+      - Amounts are displayed as `$1,234.56`, and negative amounts as `-$1,234.56`.
+
+      ## Billing periods
+
+      - A subscription has an **anchor date**. Its billing periods are monthly and
+        always start on the anchor's day of the month, or on the last day of the
+        month when that month is too short. Each period start is computed from the
+        anchor date itself, never from the previous period, so an anchor of
+        January 31 gives periods starting January 31, February 28 (29 in leap
+        years), March 31, April 30, May 31, and so on.
+      - A period runs from its start date up to, but not including, the next
+        period's start date. A day belongs to exactly one period.
+
+      ## Proration
+
+      - When a subscription changes plan part-way through a period, the customer is
+        credited for the unused part of the old plan and charged for the rest of the
+        period on the new plan, on one invoice dated the change date.
+      - The unused part runs from the change date (inclusive) to the end of the
+        period (exclusive). The prorated amount is
+        `price × days_used / days_in_period`, rounded as above.
+      - A change on the first day of a period credits the whole old price and
+        charges the whole new price.
+
+      ## Tax
+
+      - Tax is charged per invoice **line**, at the customer's regional rate
+        (in basis points), rounded per line as above. A credit line carries a
+        negative tax. The invoice tax is the sum of the line taxes.
+      - The invoice total is the sum of the line amounts plus the invoice tax.
+    billing/__init__.py: |
+      """Subscription invoicing. The rules are in README.md."""
+    billing/cli.py: |
+      """Replay subscription events and print the invoices they produce.
+
+      events.json:
+
+          {"subscriptions": [{"customer": "acme", "plan": "basic",
+                              "anchor": "2027-01-31", "region": "WA"}],
+           "events": [{"customer": "acme", "type": "renew", "on": "2027-02-28"},
+                      {"customer": "acme", "type": "change", "on": "2027-03-10",
+                       "plan": "pro"}]}
+      """
+
+      from __future__ import annotations
+
+      import json
+      import sys
+      from datetime import date
+
+      from billing.invoice import change_invoice, renewal_invoice
+      from billing.render import render
+      from billing.subscriptions import Subscription
+
+
+      def replay(data: dict) -> list:
+          subs = {
+              s["customer"]: Subscription(s["customer"], s["plan"], date.fromisoformat(s["anchor"]),
+                                          s["region"])
+              for s in data["subscriptions"]
+          }
+          invoices = []
+          for event in sorted(data["events"], key=lambda e: e["on"]):
+              sub = subs[event["customer"]]
+              on = date.fromisoformat(event["on"])
+              if event["type"] == "renew":
+                  invoices.append(renewal_invoice(sub, on))
+              elif event["type"] == "change":
+                  invoice, subs[sub.customer] = change_invoice(sub, event["plan"], on)
+                  invoices.append(invoice)
+              else:
+                  raise ValueError(f"unknown event type {event['type']!r}")
+          return invoices
+
+
+      def main(argv: list[str] | None = None) -> int:
+          argv = sys.argv[1:] if argv is None else argv
+          with open(argv[0]) as handle:
+              data = json.load(handle)
+          for invoice in replay(data):
+              sys.stdout.write(render(invoice))
+          return 0
+
+
+      if __name__ == "__main__":
+          raise SystemExit(main())
+    billing/invoice.py: |
+      """Build invoices from subscription events."""
+
+      from __future__ import annotations
+
+      from dataclasses import dataclass, field
+      from datetime import date
+
+      from billing.money import apply_bps
+      from billing.periods import period_containing
+      from billing.plans import plan as lookup_plan
+      from billing.plans import tax_rate
+      from billing.proration import prorate
+      from billing.subscriptions import Subscription
+
+
+      @dataclass(frozen=True)
+      class Line:
+          description: str
+          amount: int
+          tax: int = 0
+
+
+      @dataclass
+      class Invoice:
+          customer: str
+          issued: date
+          lines: list[Line] = field(default_factory=list)
+
+          @property
+          def subtotal(self) -> int:
+              return sum(line.amount for line in self.lines)
+
+          @property
+          def tax(self) -> int:
+              return sum(line.tax for line in self.lines)
+
+          @property
+          def total(self) -> int:
+              return self.subtotal + self.tax
+
+
+      def _with_tax(lines: list[Line], region: str) -> list[Line]:
+          rate = tax_rate(region)
+          # Tax the subtotal once and put it on the last line: rounding once is
+          # fairer to the customer than rounding every line.
+          subtotal = sum(line.amount for line in lines)
+          taxed = [Line(line.description, line.amount, 0) for line in lines]
+          if taxed:
+              last = taxed[-1]
+              taxed[-1] = Line(last.description, last.amount, apply_bps(subtotal, rate))
+          return taxed
+
+
+      def renewal_invoice(sub: Subscription, on: date) -> Invoice:
+          """The invoice issued at the start of the period that holds `on`."""
+          period = period_containing(sub.anchor, on)
+          line = Line(f"{sub.plan.name} {period.start}..{period.end}", sub.plan.monthly_cents)
+          return Invoice(sub.customer, period.start, _with_tax([line], sub.region))
+
+
+      def change_invoice(sub: Subscription, new_plan: str, on: date) -> tuple[Invoice, Subscription]:
+          """Credit the rest of the period on the old plan and charge it on the new one."""
+          new = lookup_plan(new_plan)
+          period = period_containing(sub.anchor, on)
+          credit = -prorate(sub.plan.monthly_cents, period, on, period.end)
+          charge = prorate(new.monthly_cents, period, on, period.end)
+          lines = [
+              Line(f"Unused {sub.plan.name} {on}..{period.end}", credit),
+              Line(f"{new.name} {on}..{period.end}", charge),
+          ]
+          return Invoice(sub.customer, on, _with_tax(lines, sub.region)), sub.with_plan(new_plan)
+    billing/money.py: |
+      """Integer-cent arithmetic."""
+
+      from __future__ import annotations
+
+
+      def div_round(numerator: int, denominator: int) -> int:
+          """`numerator / denominator` rounded to the nearest integer.
+
+          Halves are rounded away from zero, as finance requires (README.md).
+          """
+          if denominator == 0:
+              raise ZeroDivisionError("division by zero")
+          return round(numerator / denominator)
+
+
+      def apply_bps(amount: int, bps: int) -> int:
+          """`amount` times a rate in basis points (1/100 of a percent), rounded."""
+          return div_round(amount * bps, 10_000)
+
+
+      def format_cents(amount: int) -> str:
+          """`1234567` -> `$12,345.67`."""
+          return f"${amount / 100:,.2f}"
+    billing/periods.py: |
+      """Monthly billing periods anchored on a day of the month."""
+
+      from __future__ import annotations
+
+      import calendar
+      from dataclasses import dataclass
+      from datetime import date
+
+
+      def add_months(day: date, months: int) -> date:
+          """The same day of the month `months` later, clamped to the month's end."""
+          month_index = day.month - 1 + months
+          year = day.year + month_index // 12
+          month = month_index % 12 + 1
+          last = calendar.monthrange(year, month)[1]
+          return date(year, month, min(day.day, last))
+
+
+      @dataclass(frozen=True)
+      class Period:
+          start: date
+          end: date  # exclusive
+
+          @property
+          def days(self) -> int:
+              return (self.end - self.start).days
+
+          def __contains__(self, day: date) -> bool:
+              return self.start <= day < self.end
+
+
+      def period_containing(anchor: date, day: date) -> Period:
+          """The billing period of a subscription anchored at `anchor` that holds `day`."""
+          if day < anchor:
+              raise ValueError(f"{day} is before the anchor date {anchor}")
+          start = anchor
+          while True:
+              following = add_months(start, 1)
+              if day < following:
+                  return Period(start, following)
+              start = following
+
+
+      def periods_between(anchor: date, first: date, last: date) -> list[Period]:
+          """Every period that overlaps the days from `first` to `last` inclusive."""
+          periods = [period_containing(anchor, first)]
+          while periods[-1].end <= last:
+              periods.append(period_containing(anchor, periods[-1].end))
+          return periods
+    billing/plans.py: |
+      """The plan catalogue and regional tax rates."""
+
+      from __future__ import annotations
+
+      from dataclasses import dataclass
+
+
+      @dataclass(frozen=True)
+      class Plan:
+          code: str
+          name: str
+          monthly_cents: int
+
+
+      PLANS: dict[str, Plan] = {
+          plan.code: plan
+          for plan in (
+              Plan("hobby", "Hobby", 900),
+              Plan("basic", "Basic", 2900),
+              Plan("team", "Team", 4999),
+              Plan("pro", "Pro", 9900),
+              Plan("scale", "Scale", 24900),
+          )
+      }
+
+      # Basis points: 1025 is 10.25%.
+      TAX_RATES_BPS: dict[str, int] = {
+          "WA": 1025,
+          "OR": 0,
+          "NY": 887,
+          "TX": 825,
+          "CA": 725,
+          "GB": 2000,
+      }
+
+
+      def plan(code: str) -> Plan:
+          try:
+              return PLANS[code]
+          except KeyError:
+              raise ValueError(f"unknown plan {code!r}") from None
+
+
+      def tax_rate(region: str) -> int:
+          try:
+              return TAX_RATES_BPS[region]
+          except KeyError:
+              raise ValueError(f"no tax rate for region {region!r}") from None
+    billing/proration.py: |
+      """Partial-period charges and credits."""
+
+      from __future__ import annotations
+
+      from datetime import date
+
+      from billing.money import div_round
+      from billing.periods import Period
+
+
+      def days_used(start: date, end: date) -> int:
+          # Finance counts both the first and the last day of use.
+          return (end - start).days + 1
+
+
+      def prorate(monthly_cents: int, period: Period, start: date, end: date) -> int:
+          """The part of `monthly_cents` that covers `start`..`end` within `period`."""
+          if not (period.start <= start <= end <= period.end):
+              raise ValueError(f"{start}..{end} is not inside {period}")
+          return div_round(monthly_cents * days_used(start, end), period.days)
+    billing/render.py: |
+      """Plain-text invoices."""
+
+      from __future__ import annotations
+
+      from billing.invoice import Invoice
+      from billing.money import format_cents
+
+
+      def render(invoice: Invoice) -> str:
+          rows = [f"Invoice for {invoice.customer}, {invoice.issued.isoformat()}"]
+          for line in invoice.lines:
+              rows.append(f"  {line.description:<40} {format_cents(line.amount):>12}"
+                          f"  tax {format_cents(line.tax):>10}")
+          rows.append(f"  {'Subtotal':<40} {format_cents(invoice.subtotal):>12}")
+          rows.append(f"  {'Tax':<40} {format_cents(invoice.tax):>12}")
+          rows.append(f"  {'Total':<40} {format_cents(invoice.total):>12}")
+          return "\n".join(rows) + "\n"
+    billing/subscriptions.py: |
+      """Subscriptions and their changes."""
+
+      from __future__ import annotations
+
+      from dataclasses import dataclass, replace
+      from datetime import date
+
+      from billing.plans import plan as lookup_plan
+
+
+      @dataclass(frozen=True)
+      class Subscription:
+          customer: str
+          plan_code: str
+          anchor: date
+          region: str
+
+          @property
+          def plan(self):
+              return lookup_plan(self.plan_code)
+
+          def with_plan(self, plan_code: str) -> "Subscription":
+              lookup_plan(plan_code)  # validate
+              return replace(self, plan_code=plan_code)
+    tests/test_invoice.py: |
+      from datetime import date
+
+      from billing.invoice import change_invoice, renewal_invoice
+      from billing.subscriptions import Subscription
+
+
+      def test_renewal_mid_month_anchor():
+          sub = Subscription("globex", "team", date(2027, 3, 15), "OR")
+          invoice = renewal_invoice(sub, date(2027, 6, 20))
+          assert invoice.issued == date(2027, 6, 15)
+          assert [line.amount for line in invoice.lines] == [4999]
+          assert invoice.total == 4999
+
+
+      def test_upgrade_in_march_for_an_end_of_month_anchor():
+          # Reported by finance: acme is anchored on Jan 31 and moved from Basic to
+          # Pro on March 10. The processor charged $52.27, which finance confirmed
+          # by hand from the README rules; we produce something else.
+          sub = Subscription("acme", "basic", date(2027, 1, 31), "WA")
+          invoice, after = change_invoice(sub, "pro", date(2027, 3, 10))
+          assert [line.amount for line in invoice.lines] == [-1965, 6706]
+          assert invoice.total == 5227
+          assert after.plan_code == "pro"
+    tests/test_money.py: |
+      from billing.money import apply_bps, div_round, format_cents
+
+
+      def test_div_round():
+          assert div_round(10, 4) == 3
+          assert div_round(10, 3) == 3
+          assert div_round(-10, 3) == -3
+
+
+      def test_apply_bps():
+          assert apply_bps(10_000, 825) == 825
+
+
+      def test_format_cents():
+          assert format_cents(123456) == "$1,234.56"
+          assert format_cents(5) == "$0.05"
+    tests/test_periods.py: |
+      from datetime import date
+
+      from billing.periods import Period, add_months, period_containing
+
+
+      def test_add_months_clamps():
+          assert add_months(date(2027, 1, 31), 1) == date(2027, 2, 28)
+          assert add_months(date(2027, 11, 30), 3) == date(2028, 2, 29)
+
+
+      def test_mid_month_periods():
+          anchor = date(2027, 3, 15)
+          assert period_containing(anchor, date(2027, 3, 15)) == Period(date(2027, 3, 15), date(2027, 4, 15))
+          assert period_containing(anchor, date(2027, 4, 14)) == Period(date(2027, 3, 15), date(2027, 4, 15))
+          assert period_containing(anchor, date(2027, 4, 15)).start == date(2027, 4, 15)
+check:
+  command: [python, -m, pytest, -q, -p, "no:cacheprovider", tests/]
+  hidden_files:
+    tests/test_hidden_billing.py: |
+      from datetime import date
+
+      import pytest
+
+      from billing.invoice import change_invoice, renewal_invoice
+      from billing.money import apply_bps, div_round, format_cents
+      from billing.periods import Period, period_containing, periods_between
+      from billing.proration import prorate
+      from billing.render import render
+      from billing.subscriptions import Subscription
+
+
+      @pytest.mark.parametrize("n,d,want", [
+          (25, 10, 3), (-25, 10, -3), (15, 10, 2), (-15, 10, -2),
+          (7, 3, 2), (-7, 3, -2), (1, 2, 1), (-1, 2, -1), (5, -2, -3),
+          (24, 10, 2), (-24, 10, -2), (0, 7, 0),
+          (2 * 10**17 + 1, 2, 10**17 + 1),
+      ])
+      def test_div_round_halves_away_from_zero(n, d, want):
+          assert div_round(n, d) == want
+
+
+      def test_apply_bps_rounds_like_div_round():
+          assert apply_bps(1000, 1025) == 103
+          assert apply_bps(-1000, 1025) == -103
+          assert apply_bps(6600, 1025) == 677
+
+
+      @pytest.mark.parametrize("cents,text", [
+          (0, "$0.00"), (5, "$0.05"), (123456, "$1,234.56"),
+          (-5, "-$0.05"), (-123456, "-$1,234.56"), (-100000000, "-$1,000,000.00"),
+      ])
+      def test_format_cents(cents, text):
+          assert format_cents(cents) == text
+
+
+      def test_periods_are_computed_from_the_anchor():
+          anchor = date(2027, 1, 31)
+          starts = [p.start for p in periods_between(anchor, date(2027, 1, 31), date(2028, 3, 1))]
+          assert starts == [
+              date(2027, 1, 31), date(2027, 2, 28), date(2027, 3, 31), date(2027, 4, 30),
+              date(2027, 5, 31), date(2027, 6, 30), date(2027, 7, 31), date(2027, 8, 31),
+              date(2027, 9, 30), date(2027, 10, 31), date(2027, 11, 30), date(2027, 12, 31),
+              date(2028, 1, 31), date(2028, 2, 29),
+          ]
+
+
+      @pytest.mark.parametrize("anchor,day,start,end", [
+          (date(2027, 1, 31), date(2027, 3, 30), date(2027, 2, 28), date(2027, 3, 31)),
+          (date(2027, 1, 31), date(2027, 3, 31), date(2027, 3, 31), date(2027, 4, 30)),
+          (date(2027, 1, 31), date(2027, 5, 30), date(2027, 4, 30), date(2027, 5, 31)),
+          (date(2027, 1, 31), date(2028, 2, 29), date(2028, 2, 29), date(2028, 3, 31)),
+          (date(2027, 1, 29), date(2027, 3, 1), date(2027, 2, 28), date(2027, 3, 29)),
+          (date(2028, 1, 29), date(2028, 3, 28), date(2028, 2, 29), date(2028, 3, 29)),
+          (date(2027, 1, 30), date(2027, 3, 29), date(2027, 2, 28), date(2027, 3, 30)),
+          (date(2027, 8, 31), date(2028, 2, 29), date(2028, 2, 29), date(2028, 3, 31)),
+      ])
+      def test_period_containing(anchor, day, start, end):
+          period = period_containing(anchor, day)
+          assert period == Period(start, end)
+          assert day in period
+
+
+      def test_period_before_anchor_is_an_error():
+          with pytest.raises(ValueError):
+              period_containing(date(2027, 1, 31), date(2027, 1, 30))
+
+
+      def test_prorate_is_half_open():
+          period = Period(date(2027, 3, 31), date(2027, 4, 30))
+          assert prorate(9900, period, period.start, period.end) == 9900
+          assert prorate(9900, period, period.end, period.end) == 0
+          assert prorate(9900, period, date(2027, 4, 10), period.end) == 6600
+          assert prorate(4999, period, date(2027, 4, 10), period.end) == 3333
+
+
+      def test_change_with_a_half_cent_of_tax():
+          sub = Subscription("initech", "team", date(2027, 1, 31), "WA")
+          invoice, _ = change_invoice(sub, "pro", date(2027, 4, 10))
+          assert [(line.amount, line.tax) for line in invoice.lines] == [(-3333, -342), (6600, 677)]
+          assert invoice.subtotal == 3267
+          assert invoice.tax == 335
+          assert invoice.total == 3602
+
+
+      def test_tax_is_rounded_per_line():
+          sub = Subscription("hooli", "hobby", date(2027, 1, 31), "NY")
+          invoice, _ = change_invoice(sub, "basic", date(2027, 2, 3))
+          assert [(line.amount, line.tax) for line in invoice.lines] == [(-804, -71), (2589, 230)]
+          assert invoice.tax == 159
+          assert invoice.total == 1944
+
+
+      def test_march_upgrade_lines_and_tax():
+          sub = Subscription("acme", "basic", date(2027, 1, 31), "WA")
+          invoice, after = change_invoice(sub, "pro", date(2027, 3, 10))
+          assert [(line.amount, line.tax) for line in invoice.lines] == [(-1965, -201), (6706, 687)]
+          assert invoice.total == 5227
+          assert after.plan_code == "pro" and after.anchor == sub.anchor
+
+
+      def test_change_on_the_first_day_of_a_period():
+          sub = Subscription("umbrella", "basic", date(2027, 1, 31), "OR")
+          invoice, _ = change_invoice(sub, "scale", date(2027, 3, 31))
+          assert [line.amount for line in invoice.lines] == [-2900, 24900]
+          assert invoice.total == 22000
+
+
+      def test_renewal_for_an_end_of_month_anchor():
+          sub = Subscription("acme", "pro", date(2027, 1, 31), "GB")
+          invoice = renewal_invoice(sub, date(2027, 5, 15))
+          assert invoice.issued == date(2027, 4, 30)
+          assert [(line.amount, line.tax) for line in invoice.lines] == [(9900, 1980)]
+          assert invoice.total == 11880
+
+
+      def test_render_shows_negative_amounts_with_a_leading_minus():
+          sub = Subscription("acme", "basic", date(2027, 1, 31), "WA")
+          invoice, _ = change_invoice(sub, "pro", date(2027, 3, 10))
+          text = render(invoice)
+          assert "-$19.65" in text
+          assert "-$2.01" in text
+          assert "$52.27" in text
+          assert "$-" not in text
+  expect_fail_before: true
+caps:
+  max_calls: 60
+  wall_clock_seconds: 1800

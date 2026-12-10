@@ -1,0 +1,41 @@
+id: h6-logstat-turns
+family: multi-turn
+description: >
+  Three turns on a log summariser. Turn 1 adds nearest-rank p50/p95; turn 2
+  switches the CLI default to linear interpolation while the library entry
+  point (used by another team's dashboard) must keep nearest-rank by default;
+  turn 3 adds a half-open --since/--until window across UTC offsets where a
+  naive timestamp means UTC, not local time. The README's 1-decimal rounding
+  convention applies to the new figures. Every earlier behaviour is checked
+  at the end.
+prompt: >
+  Please add p50 and p95 latency per route to logstat: as `p50_ms` and
+  `p95_ms` in each route's entry of the JSON (both `logstat.api.summarize`
+  and `--json`) and as columns in the table. Use the nearest-rank method: the
+  pXX value is the smallest duration such that at least XX% of that route's
+  durations are less than or equal to it.
+turns:
+  - >
+    Change of plan from the on-call team: they want the CLI to report
+    interpolated percentiles by default, using linear interpolation at
+    position (n - 1) * p / 100 in the sorted durations (numpy's default). Add
+    a `--percentile-method {linear,nearest}` option to the CLI, defaulting to
+    `linear`. `logstat.api.summarize` has other callers that depend on the
+    nearest-rank numbers, so it must keep returning those by default; give it
+    a keyword argument `method` that accepts "nearest" or "linear".
+  - >
+    Last one: add `--since` and `--until` options to the CLI, each taking an
+    ISO-8601 timestamp, that keep only the requests with since <= timestamp <
+    until. Log lines come with different UTC offsets, so compare actual
+    instants, and treat a command-line timestamp without an offset as UTC.
+    `total` and the per-route figures should cover only the requests in the
+    window, while `malformed` still counts every malformed line.
+check:
+  command: [python, -m, pytest, -q, -p, no:cacheprovider, tests/]
+expect_fail_before: true
+caps:
+  max_calls: 80
+  wall_clock_seconds: 2400
+validate:
+  visible_before: pass
+  partials: [shareddefault, localtime, offbyone]
