@@ -313,11 +313,11 @@ def writing_answers(task, difficulty=1.0, harm=0.1):
 
 @pytest.mark.parametrize("task", WRITING_TASKS)
 @pytest.mark.parametrize("difficulty", [0.2, 1.8])
-def test_writing_without_tools_goes_to_argon_at_medium(new_config, task, difficulty):
+def test_writing_without_tools_goes_to_carbon_at_medium(new_config, task, difficulty):
     alias = new_config.aliases["auto"]
     r = select(new_config, alias, writing_answers(task, difficulty), Features(model="auto"))
-    assert (r.model, r.effort, r.rule) == ("gemini-4-argon", "medium", "writing")
-    assert apply_effort(new_config, r.model, r.effort)[0] == "gemini-4-argon-high(medium)"
+    assert (r.model, r.effort, r.rule) == ("gemini-4-carbon", "medium", "writing")
+    assert apply_effort(new_config, r.model, r.effort)[0] == "gemini-4-carbon(medium)"
 
 
 @pytest.mark.parametrize(
@@ -333,13 +333,13 @@ def test_writing_without_tools_goes_to_argon_at_medium(new_config, task, difficu
         ("code-edit", 1.0, 0.1, Features(model="auto"), "easy"),
     ],
 )
-def test_earlier_rules_and_other_work_stay_off_argon(
+def test_earlier_rules_and_other_work_stay_off_carbon(
     new_config, task, difficulty, harm, features, rule
 ):
     alias = new_config.aliases["auto"]
     r = select(new_config, alias, writing_answers(task, difficulty, harm), features)
     assert r.rule == rule
-    assert r.model != "gemini-4-argon"
+    assert r.model != "gemini-4-carbon"
 
 
 def test_quota_never_moves_writing_off_its_only_qualified_pair(new_config):
@@ -348,4 +348,4 @@ def test_quota_never_moves_writing_off_its_only_qualified_pair(new_config):
         new_config, alias, writing_answers("creative-prose"), Features(model="auto"),
         pressures={"antigravity": 1.0},
     )
-    assert (r.model, r.effort) == ("gemini-4-argon", "medium")
+    assert (r.model, r.effort) == ("gemini-4-carbon", "medium")

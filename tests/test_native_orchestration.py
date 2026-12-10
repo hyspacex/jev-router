@@ -36,6 +36,7 @@ class Classifier:
     def __init__(self):
         self.calls = []
         self.difficulty = 1.5
+        self.task = "code-edit"
         self.harm = 0.1
         self.corrective = 0.0
         self.failure = "environment_problem"
@@ -45,7 +46,7 @@ class Classifier:
         self.calls.append((question_ids, state))
         await asyncio.sleep(self.delay)
         answers = {
-            "task": {"type": "choice", "choice": "code-edit"},
+            "task": {"type": "choice", "choice": self.task},
             "difficulty": {"type": "score", "score": self.difficulty},
             "harm_if_wrong": {"type": "noul", "noul": self.harm},
             "corrective_followup": {"type": "noul", "noul": self.corrective},
@@ -129,7 +130,7 @@ async def test_preview_stakes_and_commit_reuse_the_same_jev_scores(harness):
     normal = await post(client, "launch", request(router, mode="preview"))
     careful = await post(client, "launch", request(router, mode="preview", stakes="careful"))
     assert [plan["selected"]["target_key"] for plan in (quick, normal, careful)] == [
-        "antigravity_neon", "codex_sol", "claude_opus",
+        "antigravity_hydrogen", "codex_sol", "claude_opus",
     ]
     assert quick["cache_hit"] is False and normal["cache_hit"] and careful["cache_hit"]
     assert careful["explanation"]["protected"] and quick["decision_id"].startswith("nprev_")
@@ -171,6 +172,11 @@ async def test_only_available_qualified_tuples_and_no_floor_underflow(harness):
     assert result["selected"]["target_key"] == "claude_opus"
     assert result["selected"]["effort"] == "medium"
     catalog["targets"][2]["available"] = False
+    result = await post(client, "launch", request(router, mode="preview", host_catalog=catalog))
+    # The top lane is the last fallback when nothing weaker is on the host.
+    assert (result["selected"]["target_key"], result["explanation"]["lane"]) == ("claude_fable", "native_apex")
+    for entry in catalog["targets"]:
+        entry["available"] = entry["model"] == "gpt-6.2-sol"
     result = await post(client, "launch", request(router, mode="preview", host_catalog=catalog))
     assert result["selected"] == {}
     omni_catalog = host_catalog(router.native.cfg, "omnigent")
@@ -311,7 +317,13 @@ async def test_escalation_persists_lineage_without_stealing_parent_thread(harnes
     assert router.native.store.by_thread("t3_code", "thread:sample")["decision_id"] == parent["decision_id"]
     assert router.native.store.decision(escalated["escalation_decision_id"])["parent_decision_id"] == parent["decision_id"]
     assert [s["value"] for s in router.native.store.signals_since(0)] == ["too_weak"]
-    response = await client.post("/router/native/escalate", json={**payload, "current_effort": "xhigh"})
+    top = await post(client, "escalate", {**payload, "current_effort": "xhigh"})
+    assert (top["selected"]["target_key"], top["selected"]["effort"]) == ("claude_fable", "high")
+    no_fable = host_catalog(router.native.cfg)
+    no_fable["targets"] = [entry for entry in no_fable["targets"] if entry["model"] != "claude-fable-5-2"]
+    response = await client.post(
+        "/router/native/escalate", json={**payload, "current_effort": "xhigh", "host_catalog": no_fable},
+    )
     assert response.status_code == 409 and response.json()["error"]["type"] == "no_stronger_target"
 
 
@@ -335,7 +347,7 @@ async def test_linked_workspace_survives_receipt_and_escalation(harness):
 
 @pytest.mark.parametrize("hot,stakes,difficulty,expected", [
     ("antigravity", "quick", 0.3, "codex_sol"),
-    ("codex", "normal", 1.5, "antigravity_neon"),
+    ("codex", "normal", 1.5, "antigravity_hydrogen"),
     ("claudeAgent", "normal", 3.0, "codex_sol"),
     ("claudeAgent", "careful", 3.0, "claude_opus"),
 ])
@@ -442,6 +454,64 @@ def test_cli_signals_works_without_installed_hosts(tmp_path, capsys):
         "new_signals": 0, "new_proposals": 0,
         "checked_hosts": [], "unavailable_hosts": ["t3_code", "omnigent"],
     }
+
+
+@pytest.mark.parametrize("task,difficulty,stakes,expected", [
+    ("design-or-review", 1.5, "normal", ("antigravity_neon", "high", "native_design", "task:design-or-review")),
+    ("design-or-review", 0.3, "normal", ("antigravity_neon", "high", "native_design", "task:design-or-review")),
+    ("creative-prose", 1.5, "normal", ("claude_opus", "medium", "native_writing", "task:creative-prose")),
+    ("high-stakes-writing", 0.3, "normal", ("claude_opus", "medium", "native_writing", "task:high-stakes-writing")),
+    ("everyday-polish", 1.5, "normal", ("codex_sol", "medium", "native_workhorse", "moderate_tools")),
+    ("design-or-review", 2.6, "normal", ("codex_sol", "high", "native_hard", "hard")),
+    ("design-or-review", 1.5, "quick", ("antigravity_hydrogen", "medium", "native_fast", "task:design-or-review")),
+    ("creative-prose", 1.5, "careful", ("claude_opus", "high", "native_frontier", "task:creative-prose")),
+])
+async def test_task_lanes_claim_only_work_below_the_hard_rules(harness, task, difficulty, stakes, expected):
+    router, jev, client = harness
+    jev.task, jev.difficulty = task, difficulty
+    plan = await post(client, "launch", request(router, mode="preview", stakes=stakes))
+    assert (
+        plan["selected"]["target_key"], plan["selected"]["effort"],
+        plan["explanation"]["lane"], plan["explanation"]["rule"],
+    ) == expected
+
+
+async def test_specialist_lanes_stay_off_the_ladder(harness):
+    router, jev, client = harness
+    # Ordinary work never falls into a specialist lane, and "Stronger" skips them.
+    plan = await post(client, "launch", request(router, mode="preview"))
+    stronger = next(item for item in plan["alternatives"] if item["label"] == "Stronger")
+    assert (stronger["target_key"], stronger["effort"]) == ("codex_sol", "high")
+    catalog = host_catalog(router.native.cfg)
+    for entry in catalog["targets"]:
+        entry["available"] = entry["model"] in {"gemini-4-neon", "claude-opus-5-5"}
+    plan = await post(client, "launch", request(router, mode="preview", host_catalog=catalog))
+    assert (plan["selected"]["target_key"], plan["explanation"]["lane"]) == ("claude_opus", "native_hard")
+    # Prose with no writer on the host goes up the ladder, not to the design lane.
+    jev.task = "creative-prose"
+    catalog = host_catalog(router.native.cfg)
+    for entry in catalog["targets"]:
+        entry["available"] = entry["model"] in {"gemini-4-neon", "gpt-6.2-sol"}
+    plan = await post(client, "launch", request(router, mode="preview", host_catalog=catalog))
+    assert (plan["selected"]["target_key"], plan["explanation"]["lane"]) == ("codex_sol", "native_hard")
+    # A thread that started in a specialist lane escalates to the ladder above it.
+    jev.task = "design-or-review"
+    await launched(harness, ident="thread:design", idempotency_key="design-launch")
+    escalated = await post(client, "escalate", {
+        "host_thread_id": "thread:design", "host_catalog": host_catalog(router.native.cfg),
+    })
+    assert (escalated["selected"]["target_key"], escalated["selected"]["effort"]) == ("codex_sol", "high")
+
+
+@pytest.mark.parametrize("old,new,message", [
+    ("    creative-prose: native_writing", "    creative-prose: native_hard", "not a specialist lane"),
+    ("    easy: native_fast", "    easy: native_design", "unknown or specialist lane"),
+])
+def test_task_and_rule_lanes_are_kept_apart(old, new, message):
+    text = (ROOT / "router.yaml").read_text()
+    assert old in text
+    with pytest.raises(ConfigError, match=message):
+        config_from_text(text.replace(old, new))
 
 
 def test_native_qualification_must_resolve_to_pool():

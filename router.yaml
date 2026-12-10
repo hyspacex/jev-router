@@ -109,21 +109,69 @@ native_orchestration:
       harness: claudeAgent
       model: claude-opus-5-5
       effort_option_key: effort
-      effort_ladder: [low, medium, high, xhigh, max]
+      # No max: no lane uses it, and public runs show one index point for 1.7
+      # times the cost (POOL.md, 2026-12-09).
+      effort_ladder: [low, medium, high, xhigh]
+      cache_safe_effort_change: false
+      hosts:
+        t3_code: { provider_instance_id: claudeAgent, driver_kind: claudeAgent }
+        omnigent: { harness_id: claude-code, effort_option_key: effort }
+    antigravity_hydrogen:
+      harness: antigravity
+      model: gemini-4-hydrogen
+      effort_option_key: thought_level
+      effort_ladder: [low, medium, high, xhigh]
+      cache_safe_effort_change: false
+      hosts:
+        t3_code: { provider_instance_id: antigravity, driver_kind: antigravity }
+        omnigent: { harness_id: antigravity, effort_option_key: effort }
+    antigravity_carbon:
+      harness: antigravity
+      model: gemini-4-carbon
+      effort_option_key: thought_level
+      effort_ladder: [low, medium, high]
+      cache_safe_effort_change: false
+      hosts:
+        t3_code: { provider_instance_id: antigravity, driver_kind: antigravity }
+        omnigent: { harness_id: antigravity, effort_option_key: effort }
+    claude_fable:
+      harness: claudeAgent
+      model: claude-fable-5-2
+      effort_option_key: effort
+      # No max, for the same reason as Opus. xhigh is on the ladder for the
+      # host's sake; no lane uses it.
+      effort_ladder: [low, medium, high, xhigh]
       cache_safe_effort_change: false
       hosts:
         t3_code: { provider_instance_id: claudeAgent, driver_kind: claudeAgent }
         omnigent: { harness_id: claude-code, effort_option_key: effort }
   # Lane order runs from weakest to strongest. The first pair is preferred.
+  # A lane marked `specialist` is off that ladder: only `task_lanes` sends work
+  # to it, escalation and fallthrough skip it, and it may reuse a pair that a
+  # ladder lane holds. Evidence for every pair added on 2026-12-09 is in
+  # POOL.md, "Claude and Gemini native lanes (2026-12-09)".
   lanes:
     native_fast:
       pairs:
-        - { target: antigravity_neon, effort: low, qualification_ref: Native Pilot (2026-12) }
+        - { target: antigravity_hydrogen, effort: medium, qualification_ref: Claude and Gemini native lanes (2026-12-09) }
         - { target: codex_sol, effort: low, equivalent: true, qualification_ref: Native Pilot (2026-12) }
     native_workhorse:
       pairs:
         - { target: codex_sol, effort: medium, qualification_ref: Native Pilot (2026-12) }
-        - { target: antigravity_neon, effort: medium, equivalent: true, qualification_ref: Native Pilot (2026-12) }
+        - { target: antigravity_hydrogen, effort: high, equivalent: true, qualification_ref: Claude and Gemini native lanes (2026-12-09) }
+    # Creative and high-stakes prose. Opus first: the Claude plan has the most
+    # headroom, and model-judged boards rate its prose cleaner.
+    native_writing:
+      specialist: true
+      pairs:
+        - { target: claude_opus, effort: medium, qualification_ref: Claude and Gemini native lanes (2026-12-09) }
+        - { target: antigravity_carbon, effort: medium, equivalent: true, qualification_ref: Claude and Gemini native lanes (2026-12-09) }
+    # Comparing options, planning, and reviewing a design or code.
+    native_design:
+      specialist: true
+      pairs:
+        - { target: antigravity_neon, effort: high, qualification_ref: Claude and Gemini native lanes (2026-12-09) }
+        - { target: claude_opus, effort: medium, equivalent: true, qualification_ref: Claude and Gemini native lanes (2026-12-09) }
     native_hard:
       pairs:
         - { target: codex_sol, effort: high, qualification_ref: Native Pilot (2026-12) }
@@ -132,6 +180,12 @@ native_orchestration:
       pairs:
         - { target: claude_opus, effort: high, qualification_ref: Native Pilot (2026-12) }
         - { target: codex_sol, effort: xhigh, equivalent: true, qualification_ref: Native Pilot (2026-12) }
+    # No rule maps here. It is reached by escalation, or as the last fallback
+    # when no weaker pair is on the host. Fable has its own weekly cap on a
+    # Max plan, which the router cannot see yet.
+    native_apex:
+      pairs:
+        - { target: claude_fable, effort: high, qualification_ref: Claude and Gemini native lanes (2026-12-09) }
   rule_lanes:
     very_hard: native_frontier
     hard: native_hard
@@ -140,6 +194,13 @@ native_orchestration:
     moderate_tools: native_workhorse
     moderate: native_workhorse
     easy: native_fast
+  # The classifier's `task` answer picks a specialist lane when the matched
+  # rule would have used native_fast or native_workhorse. Hard, harm and
+  # careful rules keep their lanes.
+  task_lanes:
+    design-or-review: native_design
+    creative-prose: native_writing
+    high-stakes-writing: native_writing
 
 # An account or subscription that several models share. Rate limits, outages
 # and quota all belong to the provider, not to the model.
@@ -196,7 +257,7 @@ providers:
           - "0.usage.primary.windowMinutes"
           - "0.usage.secondary.windowMinutes"
   antigravity:
-    description: Google subscription. Serves Gemini 4 Argon for the writing lane.
+    description: Google subscription. Serves Gemini 4 Carbon for the writing lane.
     quota:
       source: codexbar
       codexbar_provider: antigravity
@@ -337,14 +398,14 @@ models:
     effort_style: suffix
     tags: [frontier, cloud]
     description: Overflow for the frontier lanes. Scored 0.7 points below the frontier model on hard cases, so quota never promotes it ahead.
-  gemini-4-argon:
-    # The proxy lists this model only under the "-high" name. The suffix still
-    # sets the effort: gemini-4-argon-high(medium) is what gets sent. (none) and
-    # (low) spent no reasoning tokens, (high) and (max) ran past 200 s.
-    upstream_id: gemini-4-argon-high
+  gemini-4-carbon:
+    # Carbon took Argon's place on 2026-12-09 by owner decision. Google
+    # deprecates Argon on 2026-12-15 and sends its calls to Carbon. Not probed
+    # through the proxy: on 2026-12-09 the deployed proxy listed no Gemini
+    # model. Set upstream_id to the name the proxy lists once it serves one.
+    upstream_id: gemini-4-carbon
     provider: antigravity
-    # Conservative operational window, not Google's advertised 1,048,576. This
-    # admission did not qualify long-context behavior.
+    # Conservative operational window, not Google's advertised 1,048,576.
     context_window: 400000
     supports_tools: false        # not probed; the writing rule excludes tools
     supports_vision: false       # not probed
@@ -352,8 +413,7 @@ models:
     default_effort: medium
     effort_style: suffix
     tags: [writing, cloud]
-    compatibility_revision: cliproxyapi-8.0.33-2026-10-31
-    description: Writing without tools. Won blind pairwise judging on creative prose; slower than the models it replaces, 17 to 47 s against 1 to 3 s.
+    description: Writing without tools. Replaces Gemini 4 Argon, which won blind pairwise judging on creative prose; Carbon itself is untested here.
 
 
 # Named lanes. A rule may say `use: {route: name}` instead of naming a model,
@@ -437,7 +497,7 @@ routes:
 
   writing:
     description: Prose without tools, where no harm rule holds the request on astra.
-    primary: {model: gemini-4-argon, effort: medium}
+    primary: {model: gemini-4-carbon, effort: medium}
     fallbacks:
       - {model: ollama/glm-5.3, effort: none}
       - {model: gpt-6-astra, effort: medium}
@@ -585,11 +645,11 @@ quality_lanes:
 
   writing:
     description: Prose without tools, where no harm rule holds the request on astra.
-    qualification_ref: "POOL.md: Gemini 4 Argon for writing (2026-10-31)"
+    qualification_ref: "POOL.md: Claude and Gemini native lanes (2026-12-09)"
     qualified:
-      - model: gemini-4-argon
+      - model: gemini-4-carbon
         effort: medium
-        qualification_ref: "POOL.md: Gemini 4 Argon for writing (2026-10-31); evals/ADMISSION.md steps writing_mid and writing_easy"
+        qualification_ref: "POOL.md: Claude and Gemini native lanes (2026-12-09); owner decision, Carbon replaces Argon untested"
 
 # What quota pressure is allowed to do. Pressure is a number per provider in
 # [0, 1], measured from pace rather than raw percent: a provider 20 points
@@ -978,16 +1038,17 @@ policy:
         harm_if_wrong: {gte: 0.45}
       use: {route: careful}
 
-    # Writing goes to Gemini 4 Argon at medium. This sits after every hard and
+    # Writing goes to Gemini 4 Carbon at medium. This sits after every hard and
     # harm rule, so text with real stakes stays on astra. It needs no tools
     # because a strict binding never moves: a coding session that opens by
     # asking for a README must not be held on a model nobody tested with tools.
     # POOL.md, 2026-10-31.
     - name: writing
       description: >
-        Prose with no tools goes to Gemini 4 Argon at medium, once the hard and
-        harm rules have passed on it. It won blind pairwise judging on creative
-        prose. Strict bindings never move, so tool sessions stay off it.
+        Prose with no tools goes to Gemini 4 Carbon at medium, once the hard and
+        harm rules have passed on it. Carbon took over from Argon, which won
+        blind pairwise judging on creative prose; Carbon is untested here.
+        Strict bindings never move, so tool sessions stay off it.
       lane: writing
       when:
         task: {in: [creative-prose, everyday-polish, high-stakes-writing]}
@@ -1057,7 +1118,7 @@ aliases:
     state_builder: continuation_aware_v1
     questions: [task, difficulty, harm_if_wrong]
     rules: policy
-    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.2-sol, gpt-6-astra, gpt-6.2-astra, grok-4.6, gemini-4-argon]
+    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.2-sol, gpt-6-astra, gpt-6.2-astra, grok-4.6, gemini-4-carbon]
     # What admission binds when Jev is down. Without this an admission with no
     # classifier answer returns NO_SAFE_ADMISSION rather than guessing, and
     # whatever it binds here is as fixed as any other binding.
@@ -1073,7 +1134,7 @@ aliases:
     state_builder: continuation_aware_v1
     questions: [task, difficulty, harm_if_wrong]
     rules: policy
-    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.2-sol, gpt-6-astra, gpt-6.2-astra, grok-4.6, gemini-4-argon]
+    allowed_models: [ollama/glm-5.3-flash, ollama/glm-5.3, ollama/gemma4-31b, gpt-6-luna, gpt-6-sol, gpt-6.1-sol, gpt-6.2-sol, gpt-6-astra, gpt-6.2-astra, grok-4.6, gemini-4-carbon]
     admission_fallback: {route: frontier_medium}
 
 # Floors per X-Router-Client header value. Never keyed by an API key.

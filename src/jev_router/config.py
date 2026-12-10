@@ -795,6 +795,9 @@ class NativePairCfg(Base):
 
 class NativeLaneCfg(Base):
     pairs: list[NativePairCfg] = Field(min_length=1)
+    # Off the difficulty ladder: reached only through `task_lanes`, skipped by
+    # escalation and fallthrough, and free to reuse a ladder lane's pair.
+    specialist: bool = False
 
 
 class NativeOrchestrationCfg(Base):
@@ -810,20 +813,25 @@ class NativeOrchestrationCfg(Base):
     lanes: dict[str, NativeLaneCfg] = Field(default_factory=dict)
     # Maps existing policy rule names to native lane names at zero pressure.
     rule_lanes: dict[str, str] = Field(default_factory=dict)
+    # Maps a `task` answer to a specialist lane. It applies only when the
+    # matched rule's lane is at or below the launch floor.
+    task_lanes: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_lanes(self) -> NativeOrchestrationCfg:
         if self.enabled and not self.lanes:
             raise ValueError("enabled native orchestration needs qualified lanes")
-        seen: set[tuple[str, str]] = set()
+        # A pair is unique along the ladder, and within each specialist lane.
+        seen: set[tuple[str | None, str, str]] = set()
         for name, lane in self.lanes.items():
             for pair in lane.pairs:
                 target = self.targets.get(pair.target)
                 if target is None or pair.effort not in target.effort_ladder:
                     raise ValueError(f"lanes.{name}: unknown target/effort {pair.as_pair()!r}")
-                if not pair.qualification_ref.strip() or pair.as_pair() in seen:
+                key = (name if lane.specialist else None, *pair.as_pair())
+                if not pair.qualification_ref.strip() or key in seen:
                     raise ValueError(f"lanes.{name}: missing qualification or duplicate pair {pair.as_pair()!r}")
-                seen.add(pair.as_pair())
+                seen.add(key)
         ranks = {name: index for index, name in enumerate(self.lanes)}
         for name, stakes in self.stakes.items():
             for lane in (stakes.min_lane, stakes.preferred_lane_cap):
@@ -833,8 +841,15 @@ class NativeOrchestrationCfg(Base):
                 if ranks[stakes.min_lane] > ranks[stakes.preferred_lane_cap]:
                     raise ValueError(f"stakes.{name}: lane floor exceeds the cap")
         for name, lane in self.rule_lanes.items():
-            if lane not in ranks:
-                raise ValueError(f"rule_lanes.{name}: unknown lane {lane!r}")
+            if lane not in ranks or self.lanes[lane].specialist:
+                raise ValueError(f"rule_lanes.{name}: unknown or specialist lane {lane!r}")
+        for name, stakes in self.stakes.items():
+            for lane in (stakes.min_lane, stakes.preferred_lane_cap):
+                if lane is not None and self.lanes[lane].specialist:
+                    raise ValueError(f"stakes.{name}: {lane!r} is a specialist lane")
+        for name, lane in self.task_lanes.items():
+            if lane not in ranks or not self.lanes[lane].specialist:
+                raise ValueError(f"task_lanes.{name}: {lane!r} is not a specialist lane")
         for harness in self.quota_bindings:
             if not any(target.harness == harness for target in self.targets.values()):
                 raise ValueError(f"quota_bindings.{harness}: unknown native harness")

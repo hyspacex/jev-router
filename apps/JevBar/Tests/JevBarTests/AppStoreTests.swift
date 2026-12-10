@@ -81,7 +81,7 @@ struct AppStoreTests {
         #expect(previews[0]["host"] as? String == "t3_code")
         #expect((previews[0]["idempotency_key"] as? String)?.hasPrefix("preview-") == true)
         #expect((previews[0]["workspace"] as? [String: Any])?["strategy"] as? String == "root")
-        #expect(((previews[0]["host_catalog"] as? [String: Any])?["targets"] as? [Any])?.count == 3)
+        #expect(((previews[0]["host_catalog"] as? [String: Any])?["targets"] as? [Any])?.count == 6)
         #expect(h.store.isPreviewOpen)
         #expect(h.store.preview.response?.decisionID == "ndec_019b2e")
         #expect(h.store.effectiveBinding?.options?["reasoningEffort"] == "high")
@@ -148,7 +148,7 @@ struct AppStoreTests {
                                                 model: "claude-opus-5-5", options: ["effort": "high"]))
         // Raw catalog targets follow, one per effort level, without duplicating the suggestion.
         let raw = choices.filter { !$0.isSuggested }.count
-        #expect(raw == 10)  // 4 + 3 + 5 effort levels, minus the 2 suggestions
+        #expect(raw == 20)  // 4 + 3 + 4 + 4 + 3 + 4 effort levels, minus the 2 suggestions
 
         h.store.chooseOverride(stronger)
         await h.store.commit()

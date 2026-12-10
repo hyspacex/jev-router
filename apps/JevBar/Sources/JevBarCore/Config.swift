@@ -70,7 +70,13 @@ public struct JevBarConfig: Codable, Sendable, Hashable {
                 HostCatalogTarget(providerInstanceID: "antigravity", driverKind: "antigravity", model: "gemini-4-neon",
                                   options: ["thought_level": ["low", "medium", "high"]]),
                 HostCatalogTarget(providerInstanceID: "claudeAgent", driverKind: "claudeAgent", model: "claude-opus-5-5",
-                                  options: ["effort": ["low", "medium", "high", "xhigh", "max"]]),
+                                  options: ["effort": ["low", "medium", "high", "xhigh"]]),
+                HostCatalogTarget(providerInstanceID: "antigravity", driverKind: "antigravity", model: "gemini-4-hydrogen",
+                                  options: ["thought_level": ["low", "medium", "high", "xhigh"]]),
+                HostCatalogTarget(providerInstanceID: "antigravity", driverKind: "antigravity", model: "gemini-4-carbon",
+                                  options: ["thought_level": ["low", "medium", "high"]]),
+                HostCatalogTarget(providerInstanceID: "claudeAgent", driverKind: "claudeAgent", model: "claude-fable-5-2",
+                                  options: ["effort": ["low", "medium", "high", "xhigh"]]),
             ]),
             HostID.omnigent.rawValue: HostCatalog(targets: [
                 HostCatalogTarget(harnessID: "codex", model: "gpt-6.2-sol",
@@ -78,13 +84,22 @@ public struct JevBarConfig: Codable, Sendable, Hashable {
                 HostCatalogTarget(harnessID: "antigravity", model: "gemini-4-neon",
                                   options: ["effort": ["low", "medium", "high"]]),
                 HostCatalogTarget(harnessID: "claude-code", model: "claude-opus-5-5",
-                                  options: ["effort": ["low", "medium", "high", "xhigh", "max"]]),
+                                  options: ["effort": ["low", "medium", "high", "xhigh"]]),
+                HostCatalogTarget(harnessID: "antigravity", model: "gemini-4-hydrogen",
+                                  options: ["effort": ["low", "medium", "high", "xhigh"]]),
+                HostCatalogTarget(harnessID: "antigravity", model: "gemini-4-carbon",
+                                  options: ["effort": ["low", "medium", "high"]]),
+                HostCatalogTarget(harnessID: "claude-code", model: "claude-fable-5-2",
+                                  options: ["effort": ["low", "medium", "high", "xhigh"]]),
             ]),
         ],
         targetKeys: [
             "codex_sol": "codex",
             "antigravity_neon": "antigravity",
             "claude_opus": "claudeAgent",
+            "antigravity_hydrogen": "antigravity",
+            "antigravity_carbon": "antigravity",
+            "claude_fable": "claudeAgent",
         ]
     )
 

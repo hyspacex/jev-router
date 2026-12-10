@@ -177,6 +177,13 @@ Learning directly from the Turn 1 reconnaissance trap (`docs/OBSERVABILITY_V2_1_
 
 ---
 
+> **Update, 2026-12-09.** The shipped lanes have moved on from the example
+> above: `router.yaml` now also has specialist lanes (`native_writing`,
+> `native_design`) reached through `task_lanes`, a top lane `native_apex`
+> for escalation, and targets for Gemini 4 Hydrogen, Gemini 4 Carbon and
+> Claude Fable 5.2. `POOL.md`, "Claude and Gemini native lanes (2026-12-09)",
+> has the reasons.
+
 ## 4. The Native Control-Plane Contract (`/router/native/*`)
 
 Why a sibling namespace instead of overloading `POST /router/resolve`?  

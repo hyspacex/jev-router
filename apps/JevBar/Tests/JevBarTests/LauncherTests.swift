@@ -441,7 +441,7 @@ struct ContextDetectorTests {
         let config = try JSONDecoder().decode(JevBarConfig.self, from: Data(body.utf8))
         #expect(config.scratchPath == "~/Scratch")
         #expect(config.catalog(for: .omnigent).targets.count == 1)
-        #expect(config.catalog(for: .t3Code).targets.count == 3)
+        #expect(config.catalog(for: .t3Code).targets.count == 6)
         #expect(config.projectRoots == JevBarConfig.default.projectRoots)
     }
 }

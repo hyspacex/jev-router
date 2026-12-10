@@ -324,6 +324,9 @@ qualification is still open; it waits on hidden-check isolation in
 
 ## Gemini 4 Argon for writing (2026-10-31)
 
+Superseded on 2026-12-09: Carbon replaced Argon by owner decision. See "Claude and
+Gemini native lanes (2026-12-09)". The test below is kept as Argon's record.
+
 The owner asked to route writing to Gemini 4 Argon at medium effort on the
 Antigravity subscription. It took the specialist bar in `evals/ADMISSION.md`,
 in two bands fixed before the run, each against the route those cases take
@@ -440,6 +443,90 @@ gpt-6-sol xhigh. Astra
 from the Jev cache, the change moves 11 of the 171 routing cases from
 gpt-6-astra to gpt-6.2-astra at the same effort, and tier accuracy does not
 move.
+
+## Claude and Gemini native lanes (2026-12-09)
+
+Evidence: [summary](evals/reports/2026-12-09-claude-native/SUMMARY.md),
+[plan written before the run](evals/reports/2026-12-09-claude-native/plan.json),
+[measurements](evals/reports/2026-12-09-claude-native/measurements.md), and
+the research notes with sources in `evals/reports/2026-12-09-claude-native/research/`.
+
+The owner asked where Claude Opus 5.5 and Fable 5.2 belong at each effort,
+and then where the Gemini 4 models belong. The Claude models were measured as
+whole Claude Code sessions; the Gemini models were placed from public evidence
+only, by the owner's choice, because the Google plan is short on quota.
+
+**Measured.** 26 sessions on six hard coding tasks with hidden checks, eight
+arms (both models at low, medium, high and xhigh). The quota guard stopped the
+run a quarter of the way through its plan. Every session passed, including
+Opus low on four of six tasks, so the tasks do not separate the pairs on
+quality. They do price them, at list price per session:
+
+| effort | Opus 5.5 | Fable 5.2 |
+|---|---|---|
+| low | $0.13, 29 s | $0.45, 60 s |
+| medium | $0.41, 104 s | $0.47, 72 s |
+| high | $0.52, 123 s | $1.26, 215 s |
+| xhigh | $1.09, 321 s | $3.71, 659 s |
+
+Arms did not all get the same tasks; the report has the per-task table.
+
+Verdicts. Every one is provisional, as the Native Pilot's were: no session
+ran on Codex or Antigravity, so nothing here compares harnesses.
+
+- **Opus 5.5 keeps medium in `native_hard` and high in `native_frontier`.**
+  No step up earned its cost on these tasks, and public data puts medium as
+  its best value. `max` leaves the ladder: one index point for 1.7 times the
+  cost on Artificial Analysis.
+- **Fable 5.2 high is the only pair of a new top lane, `native_apex`,**
+  reached by escalation, or as the last fallback when no weaker pair is on
+  the host. It matches Opus max on Artificial Analysis's
+  Coding Agent Index at 60% of the cost. No rule maps to it, because Fable
+  has its own weekly cap on a Max plan and the router cannot see that window.
+  Fable xhigh cost 3.5 times high here with no gain and gets no lane.
+- **Hydrogen replaces Neon in the two volume lanes:** medium in
+  `native_fast`, high in `native_workhorse`. Neon's low and medium are its
+  weak settings (44 and 55 on the Intelligence Index against 60 at high).
+  Hydrogen high scores level with Neon medium on AI Coding Daily (84.8
+  against 84.1) at about half the Antigravity quota in one measured run. It
+  stays out of `native_hard`: on Bito's long sessions it trails Opus 5.5,
+  77.6% against 86.9%.
+- **Neon high leads a new specialist lane, `native_design`,** for requests
+  labelled `design-or-review`, with Opus medium as the equivalent. Neon has
+  the highest bug-finding score on AI Coding Daily (9.92 of 10 against Opus
+  high 8.37). For visual design it is the best-value model, not the best:
+  Fable and Opus rank above it on WebDev Arena and DesignArena. The
+  placement there is the owner's preference.
+- **Opus medium leads a new specialist lane, `native_writing`,** for
+  `creative-prose` and `high-stakes-writing`, with Carbon medium as the
+  equivalent. Opus first is the owner's decision: the Claude plan has the
+  most headroom. Model-judged boards also rate Opus's prose cleaner (EQ-Bench
+  creative 2,055 against Carbon 1,799), while blind human votes tie (Arena
+  Creative Writing 1,518 each). `everyday-polish` stays on the difficulty
+  ladder.
+- **Carbon replaces Argon everywhere, by owner decision.** Google deprecates
+  Argon on 2026-12-15 and sends its calls to Carbon, and T3 Code's
+  Antigravity catalog no longer lists Argon as a model. The proxy `writing`
+  route and its quality lane now name `gemini-4-carbon` at medium. Carbon was
+  not tested: the 2026-10-31 verdict below was Argon's. On 2026-12-09 the
+  deployed proxy listed no Gemini model at all, so that route had been
+  running on its fallbacks, and `upstream_id: gemini-4-carbon` is a guess
+  until the proxy serves one. `gemini-4-argon` leaves the pool; a session
+  bound to it needs a fresh resolve.
+
+Specialist lanes are off the difficulty ladder. `task_lanes` sends work to
+them only when the matched rule would have used `native_fast` or
+`native_workhorse`; hard, harm and careful rules keep their lanes.
+Escalation and fallthrough skip them, and they may reuse a pair a ladder lane
+holds.
+
+Not done: Antigravity's Orchestrator modes are not targets (they expose no
+effort option), and Opus low is not in the lower lanes. It passed four of four
+hard tasks, but the plan asked for the routine band first and that band did
+not run.
+
+Limits: six tasks, one repeat, unbalanced arms, tasks written by Opus 5.5,
+list-price cost, public cross-vendor numbers that disagree in places.
 
 ## Evidence so far
 
@@ -592,6 +679,9 @@ should carry. The tuner searches the base thresholds and does not touch the
 shifts.
 
 ## Native Pilot (2026-12)
+
+The lanes below were revised on 2026-12-09; see "Claude and Gemini native
+lanes (2026-12-09)" above. Pairs that still cite this heading are unchanged.
 
 The December pilot provisionally admits the pairs below for native coding
 threads. Each row is a harness, model, and effort combination. The pilot

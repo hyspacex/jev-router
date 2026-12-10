@@ -171,17 +171,20 @@ def _propose(service: NativeService, since: float) -> int:
         weak = [row for row in labels.values() if row["value"] == "too_weak" and row["weight"] >= 1]
         if len(weak) < 3 or len(weak) / len(labels) < 0.6:
             continue
-        index = service.ranks[lane] + 1
-        if index >= len(names):
+        # The next lane up the ladder; specialist lanes are not on it.
+        stronger = next(
+            (name for name in names[service.ranks[lane] + 1:] if not service.cfg.lanes[name].specialist), None,
+        )
+        if stronger is None:
             continue
-        stronger = names[index]
+        index = service.ranks[stronger]
         # Replay the promotion against the host catalog recorded for each
         # labeled launch. A host without a suitable binding counts as weak.
         remaining_weak = 0
         for signal in weak:
             row = service.store.decision(signal["decision_id"])
             candidates = service._candidates(row["host"], HostCatalog.model_validate(row["catalog_json"] or {}))
-            if not any(service.ranks[c.lane] >= index for c in candidates):
+            if not any(service.ranks[c.lane] >= index and not service.cfg.lanes[c.lane].specialist for c in candidates):
                 remaining_weak += 1
         if remaining_weak / len(labels) > 0.05:
             continue

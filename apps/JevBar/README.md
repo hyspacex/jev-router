@@ -167,7 +167,7 @@ Optional `~/.config/jevbar/config.json`; any field you leave out keeps its defau
   "new_project_root": "~/Developer",
   "status_poll_seconds": 30,
   "t3_runtime_mode": "full-access",
-  "target_keys": { "codex_sol": "codex", "antigravity_neon": "antigravity", "claude_opus": "claudeAgent" },
+  "target_keys": { "codex_sol": "codex", "antigravity_neon": "antigravity", "claude_opus": "claudeAgent", "antigravity_hydrogen": "antigravity", "antigravity_carbon": "antigravity", "claude_fable": "claudeAgent" },
   "catalogs": {
     "t3_code": { "targets": [
       { "provider_instance_id": "codex", "driver_kind": "codex", "model": "gpt-6.2-sol",

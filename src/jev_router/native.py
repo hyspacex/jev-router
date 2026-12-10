@@ -218,6 +218,12 @@ class NativeService:
                 if mapped and policy.matches(item.when, answers, features):
                     lane, rule, policy_protected = mapped, item.name, item.protected
                     break
+            # Design and prose have lanes of their own, but only below the
+            # hard, harm and careful rules, which keep the lane they chose.
+            task = _value(answers, "task", "choice")
+            special = self.cfg.task_lanes.get(task) if isinstance(task, str) else None
+            if special and not policy_protected and self.ranks[lane] <= self.ranks[floor]:
+                lane, rule = special, f"task:{task}"
         else:
             lane, rule = floor, "classifier_fallback"
         # A high-consequence rule protects admission even when a harder rule
@@ -241,7 +247,11 @@ class NativeService:
     def _pick(
         self, candidates: list[Candidate], lane: str, quota: list[dict[str, Any]], allow: bool,
     ) -> tuple[Candidate | None, Candidate | None]:
-        same_or_stronger = [c for c in candidates if self.ranks[c.lane] >= self.ranks[lane]]
+        # A specialist lane is nobody's fallback: only its own work lands there.
+        same_or_stronger = [
+            c for c in candidates
+            if self.ranks[c.lane] >= self.ranks[lane] and (c.lane == lane or not self.cfg.lanes[c.lane].specialist)
+        ]
         intended = next(iter(same_or_stronger), None)
         if intended is None or not allow:
             return intended, intended
@@ -321,7 +331,10 @@ class NativeService:
         alternatives = []
         if picked:
             lower = next((c for c in candidates if self.ranks[c.lane] < self.ranks[picked.lane]), None)
-            higher = next((c for c in candidates if self.ranks[c.lane] > self.ranks[picked.lane]), None)
+            higher = next((
+                c for c in candidates
+                if self.ranks[c.lane] > self.ranks[picked.lane] and not self.cfg.lanes[c.lane].specialist
+            ), None)
             for alternative, label in ((higher, "Stronger"), (lower, "Faster")):
                 if alternative:
                     alternatives.append({
@@ -634,7 +647,7 @@ class NativeService:
             return stored["response_json"]
         picked = next((
             c for c in self._candidates(host, req.host_catalog)
-            if self.ranks[c.lane] > rank and (
+            if self.ranks[c.lane] > rank and not self.cfg.lanes[c.lane].specialist and (
                 c.pair.target != key or
                 self.cfg.targets[key].effort_ladder.index(c.pair.effort)
                 > self.cfg.targets[key].effort_ladder.index(rung)

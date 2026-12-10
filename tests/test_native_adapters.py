@@ -130,6 +130,8 @@ def test_omnigent_rest_catalog_launch_fork_and_effort():
             ]})
         if path.endswith("/events"):
             return httpx.Response(202)
+        if path == "/v1/hosts":  # targets no agent lists are looked up per host
+            return httpx.Response(200, json={"hosts": []})
         if path == "/v1/sessions" and request.method == "POST":
             return httpx.Response(201, json={"id": "conv1", **body})
         if path == "/v1/sessions/conv1/fork":
